@@ -1,0 +1,111 @@
+# neoc modules: design and rationale
+
+The behaviour is specified in [`features/`](features). This document explains why it is that behaviour: what other
+ecosystems do well and badly, the choices made here, and the open questions the reference implementation turned up.
+
+## 1. What other package managers teach
+
+| Ecosystem | Worth copying | Painful, so avoided here |
+|---|---|---|
+| **Lua / LuaRocks** | `package.path` / `package.cpath` templates: a module is found by trying `?` patterns, so a folder of files *is* a module set. Simple, and every Lua developer knows it. | No lock by default, C modules compiled on the user's machine at install time (a compiler and headers everywhere), trees per Lua version that are easy to mix up. |
+| **npm** | One command adds a dependency and its whole tree. | Flat global names (typosquatting, dependency confusion). Install scripts run arbitrary code. Hoisting lets code require things it never declared ("phantom dependencies"), and `node_modules` copies everything into every project. |
+| **pnpm** | One content-addressed store shared by every project. | Symlink farms that some tools and filesystems handle badly. |
+| **Yarn Plug'n'Play** | No `node_modules` at all: the resolver reads a map of who-gets-what. | Tools that expect files on disk (editors, bundlers) need shims. |
+| **Cargo** | Semver ranges with a safe default (`1.2` means `^1.2`). Compatible versions unify, incompatible majors coexist. A lockfile, and yanked versions still usable from an existing lock. | `build.rs` runs code at build time, so native code is built on the user's machine. |
+| **Go modules** | Module identity is a URL (no registry to squat). Mirrors (`GOPROXY`) and checksums (`go.sum`) separate *where bytes come from* from *what they must be*. | Minimal version selection needs every old version to be usable, which prebuilt native code breaks. Major versions live in import paths (`/v2`), so upgrading means editing code. |
+| **pip / uv** | Prebuilt binaries tagged by platform (wheels, manylinux). uv's lockfile covers every platform at once. | Source packages that build at install. Historically no lockfile. |
+| **Bundler** | A lockfile everyone commits. | A lock records only the platforms someone remembered to add. |
+| **Deno** | Permissions as a first-class idea. URLs as identity. | URLs scattered through source code led to version sprawl, and then to import maps, `deno.json` and a registry to tame it. |
+
+## 2. The middle path for neoc
+
+Each choice takes the workable part of one of the above and leaves out the painful part:
+
+1. **Identity is a full URI, written only in `neoc.toml`** (Go, Deno). `github:` and `gitlab:` sources read
+   Releases, `https:` points at a folder of release files, and `file:` is local and live. There are no bare names
+   until there is a catalogue, so no name can be squatted or confused. URIs never appear in code: code requires by
+   name, as in Lua.
+2. **The require name is the name the module exports** (`luaopen_<name>`), and it is the dependency's key in
+   `neoc.toml`. Lua's own rule decides the name, so there is nothing to alias and nothing to get out of step.
+3. **Prebuilt binaries only, tagged by platform and module ABI** (wheels). Nothing is compiled or run at install
+   time. A release can carry builds for several neoc versions.
+4. **Cargo's resolution rule.** Compatible ranges share one version; incompatible ones get a copy each, and each
+   requirer gets its own. The solver picks the newest version that fits, preferring what the lockfile already has.
+   Not minimal version selection: every neoc release that changes the module ABI makes old builds unloadable, so
+   "the minimum version" is often one with no build for this neoc.
+5. **A lockfile that covers every platform** (uv). It also records the tag, the commit (a moved tag is noticed) and
+   every build's checksum, and is enough on its own to rebuild the tree with no network access.
+6. **One content-addressed store, and no per-project folder and no symlinks** (pnpm's store, Yarn PnP's map).
+   `require` reads the tree from the lockfile.
+7. **`require` is Lua's, with the tree as one more searcher in front.** The order is built-ins, then the caller's
+   dependencies, then `package.path`, `package.cpath` and the all-in-one searcher, exactly as in Lua. Each
+   dependency is a folder searched like a template whose `?` is the rest of the name. Without a project, or for a
+   folder of modules, it is plain Lua. That one rule serves the game developer filling `package.cpath` and the web
+   developer with a dependency tree.
+8. **Mirrors change where bytes come from, never what they are** (`GOPROXY` plus `go.sum`). Identity, permissions and
+   the lockfile are unchanged; a mismatched checksum is a hard error, and there is no silent fallback.
+9. **Permissions are bound to sources** (Deno, tightened). `neoc add` asks once about every native module it brings
+   in. The grant records the source, so pointing a name at different code asks again.
+10. **A shipped app carries its frozen tree.** `compile` (one platform, offline) and `bundle` (every platform, fetched
+    and checked, or `--vendor` for offline) run with no `neoc.toml`. A folder install is the Lua-native way out of
+    a project, and `init --from` is the way back in.
+
+## 3. Decisions, and the scenarios that hold them
+
+| Decision | Where it is specified |
+|---|---|
+| Full URIs only. Six forms, a closed list, one canonical spelling per place. | `sources.feature` |
+| Cargo range syntax and semantics, including prereleases | `version-ranges.feature` |
+| `add` grants permission after one prompt listing every native module, with who needs it | `add-a-module.feature`, `permissions.feature` |
+| Compatible ranges unify, incompatible ones coexist, each module gets its own | `shared-dependencies.feature` |
+| Anything installed can be required; two installed versions and no declaration is an error | `shared-dependencies.feature` |
+| Lua search order, hyphen rule, all-in-one searcher, dotted names; a module owns its name | `require.feature` |
+| `run` resolves again when `neoc.toml` changed, keeping locked versions; `--locked` refuses instead | `lockfile.feature` |
+| Releases found by `v*` and `<module>-v*` tags; broken releases skipped with a note; yanking | `publishing.feature` |
+| Builds chosen by platform and module ABI | `platforms.feature` |
+| Mirrors, and checksums on every download | `mirrors-and-integrity.feature` |
+| `file:` modules are live; a published module cannot depend on a path | `local-modules.feature` |
+| Folder installs: one version per name, never overwrite unmanaged files, sidecar files | `folders.feature` |
+| `compile` and `bundle` freeze the tree | `shipping.feature` |
+
+## 4. Open questions found while building this
+
+1. **Lua's hyphen rule differs between versions.** neoc, like Lua 5.1 and 5.2, drops everything *up to* the first
+   hyphen (`v2-json` calls `luaopen_json`). A lua-l thread describes later Lua versions treating the hyphen as
+   marking a version *suffix* instead (`json-v2`). Confirm which neoc means to follow before modules start relying
+   on it.
+2. **`package.loaded` with two versions.** Two copies of `simd_json` can be loaded, so the cache has to be keyed by
+   file and entry point, not by name. Decide what `package.loaded["simd_json"]` shows: the spec assumes the version
+   the project's own code gets.
+3. **Release assets can be replaced.** neoc's `native-module-release.yml` uploads with `--clobber`. A rebuilt asset
+   breaks every lockfile that recorded the old checksum (`mirrors-and-integrity.feature`). Consider refusing to
+   overwrite an asset of a published release, and publishing a new version instead.
+4. **Yanking on GitHub.** The spec has yanked versions (skipped for new resolution, still installable from a lock),
+   but GitHub Releases have no yank flag. Options: a `yanked` field in a re-uploaded `neoc-release.json`, the
+   release's prerelease flag, or deletion (which breaks locks for anyone who does not have the build in their store or
+   a mirror).
+5. **The release index needs two additions:** each module's `dependencies`, and builds for more than one neoc ABI in
+   one release, with the neoc version in asset names. Both are assumed by this spec.
+6. **Editor support.** With no per-project folder, luau-lsp needs to be pointed at the store. Something like
+   `neoc why --paths` or generated `.luaurc` aliases is a separate story.
+7. **Windows** is out of scope, because mlua's module mode does not support Luau there. The library extension rule
+   (`.dylib` on macOS, otherwise `.so`) will need a `.dll` case if that changes.
+8. **Resolution budget.** The solver backtracks and gives up after `NEOC_RESOLVE_LIMIT` combinations, with advice.
+   PubGrub would explain conflicts better in large trees; the error-reporting rule here (report the deepest failure,
+   the first of equals) was enough for every scenario.
+
+## 5. Edge cases the reference implementation caught
+
+These came up while making the spec pass, and each is now a scenario:
+
+- A module requiring **its own submodule** while two versions of it are installed must resolve to itself, not report
+  an ambiguity.
+- When two failures go equally deep, reporting the **later** one blamed a side effect of backtracking (an
+  "incompatible ranges" error) instead of the real cause (a missing module). The first is reported.
+- A permission must survive a **source change** in the lockfile, so the error can say "allowed from X, but this
+  comes from Y" rather than a vague "no recorded source".
+- A prompt has to come **after** the lines it asks about (output is printed as it happens).
+- Removing the last dependency removes the **empty `[dependencies]` table**.
+- A neoc.toml `allow` array **written over several lines** must survive an edit.
+- Two semicolons in `LUA_CPATH` with **no default** must not create an empty template that matches everything.
+- An interrupted fetch must never leave a **half-written folder** in the store that later counts as installed.

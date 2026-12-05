@@ -1,0 +1,213 @@
+"""neoc.lock: the resolved tree, exactly. Written whole by neoc, committed by the user, never edited by hand.
+
+It records, for every module in the tree, the version chosen, where it came from (tag and commit, so a moved tag is
+noticed), and the build and checksum for *every* platform the release has for this neoc's ABI, so a lockfile
+written on a Mac installs on a Linux node with no re-resolution. The dependency edges of every module are kept, so the
+tree can be rebuilt without the network: that is what ``require`` searches and what ``compile``/``bundle`` freeze.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import tomlout
+from .errors import LockError
+from .index import Host
+from .semver import Version
+from .solver import ROOT, Package, Resolution
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
+
+FILE = "neoc.lock"
+FORMAT = 1
+
+
+@dataclass
+class LockedBuild:
+    target: str
+    abi: str | None
+    file: str
+    sha256: str
+    url: str
+
+
+@dataclass
+class LockedPackage:
+    key: str
+    name: str
+    version: str
+    source: str
+    kind: str
+    tag: str = ""
+    commit: str = ""
+    index_sha256: str = ""
+    path: str = ""                       # file: modules: the folder, absolute
+    luau_files: list[str] = field(default_factory=list)
+    dependencies: dict[str, str] = field(default_factory=dict)
+    builds: list[LockedBuild] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} {self.version}"
+
+    @property
+    def is_local(self) -> bool:
+        return self.source.startswith("file://")
+
+    def build_for(self, host: Host) -> LockedBuild | None:
+        if self.kind == "luau":
+            return next((b for b in self.builds if b.target == "any"), None)
+        return next((b for b in self.builds if b.target == host.target and b.abi == host.abi), None)
+
+    def build_for_target(self, target: str) -> LockedBuild | None:
+        if self.kind == "luau":
+            return next((b for b in self.builds if b.target == "any"), None)
+        return next((b for b in self.builds if b.target == target), None)
+
+
+@dataclass
+class Lock:
+    neoc: str
+    abi: str
+    dependencies: dict[str, str]           # neoc.toml's [dependencies] when this was written
+    resolved: dict[str, str]               # name -> package key, for the project's own code
+    packages: dict[str, LockedPackage]
+    grants: dict[str, str] = field(default_factory=dict)   # module name -> the source its permission was given for
+
+    def edges(self) -> dict[str, dict[str, str]]:
+        edges = {ROOT: dict(self.resolved)}
+        for key, package in self.packages.items():
+            edges[key] = dict(package.dependencies)
+        return edges
+
+    def preferred(self) -> dict[tuple[str, str], set[Version]]:
+        prefs: dict[tuple[str, str], set[Version]] = {}
+        for p in self.packages.values():
+            if p.version != "dev":
+                prefs.setdefault((p.source, p.name), set()).add(Version.parse(p.version))
+        return prefs
+
+    def stale_reason(self, dependencies: dict[str, str], host: Host) -> str | None:
+        from . import specifier as specs
+
+        def norm(d: dict[str, str]) -> dict[str, str]:
+            return {k: specs.parse(v).manifest_text() for k, v in d.items()}
+
+        if norm(self.dependencies) != norm(dependencies):
+            return "neoc.toml's dependencies changed since neoc.lock was written"
+        if self.abi != host.abi:
+            return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
+        return None
+
+
+def release_url(source: str, tag: str, file: str) -> str:
+    if source.startswith("github:"):
+        return f"https://github.com/{source[7:]}/releases/download/{tag}/{file}"
+    if source.startswith("gitlab:"):
+        return f"https://gitlab.com/{source[7:]}/-/releases/{tag}/downloads/{file}"
+    if source.startswith("github+https://"):
+        return f"{source[7:]}/releases/download/{tag}/{file}"
+    if source.startswith("gitlab+https://"):
+        return f"{source[7:]}/-/releases/{tag}/downloads/{file}"
+    return source + file  # an https: folder
+
+
+def from_resolution(resolution: Resolution, host: Host, dependencies: dict[str, str], grants: dict[str, str]) -> Lock:
+    packages: dict[str, LockedPackage] = {}
+    for key, p in sorted(resolution.packages.items()):
+        packages[key] = _locked(p, resolution.edges.get(key, {}), host)
+    # a permission stays while a module of that name is in the tree, even if its source changed: then it is the
+    # record of what was allowed, so neoc can say "allowed from X, but this comes from Y"
+    names = {p.name for p in packages.values()}
+    kept = {n: s for n, s in grants.items() if n in names}
+    return Lock(host.neoc, host.abi, dict(dependencies), dict(resolution.edges.get(ROOT, {})), packages, kept)
+
+
+def _locked(p: Package, deps: dict[str, str], host: Host) -> LockedPackage:
+    builds = []
+    for b in p.module.builds:
+        if p.kind == "native" and b.abi != host.abi:
+            continue  # other neoc versions' builds are not this lock's business
+        url = b.file if p.is_local else release_url(p.source, p.release.tag if p.release else "", b.file)
+        builds.append(LockedBuild(b.target, b.abi, b.file, b.sha256, url))
+    return LockedPackage(
+        key=p.key,
+        name=p.name,
+        version=p.display_version,
+        source=p.source,
+        kind=p.kind,
+        tag=p.release.tag if p.release else "",
+        commit=p.release.commit if p.release else "",
+        index_sha256=p.release.index_sha256 if p.release else "",
+        path=p.module.local_dir or "",
+        luau_files=list(p.module.luau_files),
+        dependencies=dict(sorted(deps.items())),
+        builds=sorted(builds, key=lambda b: b.target),
+    )
+
+
+def dumps(lock: Lock) -> str:
+    out = [
+        "# neoc.lock: written by neoc. Commit it; do not edit it.",
+        tomlout.table("", {"version": FORMAT, "neoc": lock.neoc, "abi": lock.abi}),
+        "",
+        tomlout.table("dependencies", dict(sorted(lock.dependencies.items()))),
+        "",
+        tomlout.table("resolved", dict(sorted(lock.resolved.items()))),
+        "",
+        tomlout.table("grants", dict(sorted(lock.grants.items()))),
+    ]
+    for p in lock.packages.values():
+        fields = {
+            "key": p.key, "name": p.name, "version": p.version, "source": p.source, "kind": p.kind,
+        }
+        for optional in ("tag", "commit", "index_sha256", "path"):
+            if getattr(p, optional):
+                fields[optional] = getattr(p, optional)
+        if p.luau_files:
+            fields["luau_files"] = p.luau_files
+        fields["dependencies"] = p.dependencies
+        fields["builds"] = [
+            {k: v for k, v in (("target", b.target), ("abi", b.abi), ("file", b.file), ("sha256", b.sha256), ("url", b.url)) if v is not None}
+            for b in p.builds
+        ]
+        out += ["", tomlout.array_table("package", fields)]
+    return "\n".join(out) + "\n"
+
+
+def loads(text: str, where: str = FILE) -> Lock:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise LockError(f"{where} is damaged ({error})", fix="delete it and run neoc install to write it again") from None
+    if data.get("version") != FORMAT:
+        raise LockError(f"{where} is format {data.get('version')!r}, which this neoc does not read", fix="upgrade neoc, or delete it and run neoc install")
+    packages = {}
+    for raw in data.get("package", []):
+        builds = [LockedBuild(b["target"], b.get("abi"), b["file"], b["sha256"], b.get("url", "")) for b in raw.get("builds", [])]
+        p = LockedPackage(
+            key=raw["key"], name=raw["name"], version=raw["version"], source=raw["source"], kind=raw["kind"],
+            tag=raw.get("tag", ""), commit=raw.get("commit", ""), index_sha256=raw.get("index_sha256", ""),
+            path=raw.get("path", ""), luau_files=list(raw.get("luau_files", [])),
+            dependencies=dict(raw.get("dependencies", {})), builds=builds,
+        )
+        packages[p.key] = p
+    lock = Lock(data.get("neoc", ""), data.get("abi", ""), dict(data.get("dependencies", {})), dict(data.get("resolved", {})), packages, dict(data.get("grants", {})))
+    for requirer, deps in lock.edges().items():
+        for name, key in deps.items():
+            if key not in packages:
+                raise LockError(f"{where} is damaged: {requirer} needs {name} as {key!r}, which it does not list", fix="delete it and run neoc install")
+    return lock
+
+
+def read(directory: Path) -> Lock | None:
+    path = directory / FILE
+    return loads(path.read_text(), str(path)) if path.is_file() else None
+
+
+def write(directory: Path, lock: Lock) -> None:
+    (directory / FILE).write_text(dumps(lock))

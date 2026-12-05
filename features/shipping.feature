@@ -1,0 +1,115 @@
+Feature: Ship an app that carries its modules, so it runs without neoc.toml
+  As a developer shipping an app
+  I want compile and bundle to freeze the project's resolved tree into the app
+  So that whoever runs it needs no neoc.toml, no resolution and, if I choose, no network
+
+  Background:
+    Given this machine is aarch64-apple-darwin running neoc 0.2.0
+    And github:flying-dice/neoc-vnd-simd-json publishes
+      | tag    | module    | kind   | platforms                                      |
+      | v0.1.5 | simd_json | native | aarch64-apple-darwin, x86_64-unknown-linux-gnu |
+    And github:acme/http-client publishes
+      | tag    | module      | kind | depends on                                           |
+      | v2.0.1 | http_client | luau | simd_json=github:flying-dice/neoc-vnd-simd-json#^0.1 |
+    And I ran "neoc add github:acme/http-client --yes"
+
+  Scenario: Compiling freezes the tree and one platform's files into the app
+    When I run "neoc compile --target x86_64-unknown-linux-gnu --out dist/app"
+    Then it succeeds
+    And the output says
+      """
+      Compiled for x86_64-unknown-linux-gnu into dist/app (2 module(s) inside)
+      """
+
+  Scenario: A compiled app runs with no network and no project around it
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    And the store is empty
+    And github:flying-dice/neoc-vnd-simd-json cannot be reached
+    When the app in "dist/app" requires "http_client"
+    Then it loads http_client 2.0.1 from github:acme/http-client
+    And nothing was read from the network
+
+  Scenario: A compiled app keeps the permissions its project gave, for the sources they were given for
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    When the app in "dist/app" requires "simd_json"
+    Then it loads simd_json 0.1.5 from github:flying-dice/neoc-vnd-simd-json
+
+  Scenario: A compiled app on another platform is refused
+    Given I ran "neoc compile --target x86_64-unknown-linux-gnu --out dist/app"
+    When the app in "dist/app" requires "http_client"
+    Then it fails saying "dist/app was compiled for x86_64-unknown-linux-gnu, and this machine is aarch64-apple-darwin"
+    And the fix is "compile it with --target aarch64-apple-darwin"
+
+  Scenario: Compiling for a platform a module was not built for names the module
+    When I run "neoc compile --target x86_64-pc-windows-msvc --out dist/app"
+    Then it fails saying "cannot compile for x86_64-pc-windows-msvc: simd_json 0.1.5 (github:flying-dice/neoc-vnd-simd-json) has builds for: aarch64-apple-darwin, x86_64-unknown-linux-gnu"
+
+  Scenario: A bundle fetches the files for the machine it lands on, checked against its checksums
+    Given I ran "neoc bundle --out dist/app"
+    And the store is empty
+    And this machine is x86_64-unknown-linux-gnu running neoc 0.2.0
+    When the app in "dist/app" requires "simd_json"
+    Then it loads simd_json 0.1.5 from github:flying-dice/neoc-vnd-simd-json
+    And simd_json 0.1.5 was downloaded through github.com
+
+  Scenario: A vendored bundle carries every platform's files and runs offline anywhere
+    Given I ran "neoc bundle --out dist/app --vendor"
+    And the store is empty
+    And github:flying-dice/neoc-vnd-simd-json cannot be reached
+    And this machine is x86_64-unknown-linux-gnu running neoc 0.2.0
+    When the app in "dist/app" requires "simd_json"
+    Then it loads simd_json 0.1.5 from github:flying-dice/neoc-vnd-simd-json
+    And nothing was read from the network
+
+  Scenario: A bundle says whether it carries the files
+    When I run "neoc bundle --out dist/app"
+    Then it succeeds
+    And the output says
+      """
+      Bundled into dist/app; each machine fetches its own platform's files
+      """
+
+  Scenario: A local module is copied into the app as it is at that moment
+    Given a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    And I ran "neoc add file:../my-mod/target/release --yes"
+    When I run "neoc compile --target aarch64-apple-darwin --out dist/app"
+    Then it succeeds
+    And the output mentions "note: my_mod is copied in from"
+    And the output mentions "as it is now"
+
+  Scenario: A bundled app keeps its copy of a local module
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    And I ran "neoc bundle --out dist/app"
+    When the app in "dist/app" requires "tools"
+    Then it loads tools dev from file://
+
+  Scenario: A folder that is not an app is refused
+    When the app in "dist/nothing" requires "simd_json"
+    Then it fails saying "dist/nothing is not a compiled or bundled neoc app"
+
+  Scenario: A bundle whose module has no build for this platform is refused
+    Given github:acme/mac-only publishes
+      | tag    | module   | kind   | platforms            |
+      | v1.0.0 | mac_only | native | aarch64-apple-darwin |
+    And I ran "neoc add github:acme/mac-only --yes"
+    And I ran "neoc bundle --out dist/app"
+    And this machine is x86_64-unknown-linux-gnu running neoc 0.2.0
+    When the app in "dist/app" requires "mac_only"
+    Then it fails saying "dist/app has no x86_64-unknown-linux-gnu build of mac_only 1.0.0"
+
+  Scenario: Compiling again replaces the app
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    When I run "neoc compile --target x86_64-unknown-linux-gnu --out dist/app"
+    Then it succeeds
+    And "dist/app/neoc-app.toml" says target = "x86_64-unknown-linux-gnu"
+
+  Scenario: Bundling again replaces the bundle
+    Given I ran "neoc bundle --out dist/app --vendor"
+    When I run "neoc bundle --out dist/app"
+    Then it succeeds
+    And the folder "dist/app" holds
+      """
+      neoc-app.toml
+      neoc.lock
+      """

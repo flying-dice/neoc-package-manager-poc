@@ -1,0 +1,204 @@
+"""A folder of modules: the way to use modules without a project, and what a project turns into for a folder-based setup.
+
+    neoc module install github:flying-dice/neoc-vnd-simd-json --into ./mods
+    LUA_CPATH="./mods/neoc-?.dylib" LUA_PATH="./mods/?.luau;./mods/?/init.luau" neoc run game.luau --allow simd_json
+
+The folder *is* the state: what is in it is what can be required, through plain ``package.path`` and
+``package.cpath``. Each module carries a small ``neoc-<name>.toml`` beside its files (where it came from, its
+version and checksum, what it needs), so the folder stays explainable (``neoc module list``), updatable, and can be
+turned back into a project (``neoc init --from``).
+
+Its one limit is Lua's: a template maps a name to one file, so a folder holds one version of each module. A tree that
+needs two cannot be installed into a folder, and the error says so and why.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from . import lock as lockfile
+from . import specifier as specs
+from .errors import FolderError
+from .index import library_ext
+from .project import Context
+from .semver import Requirement
+from .solver import ROOT, Solver
+from .store import Store
+from .tomlout import table
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
+
+
+def sidecar_name(name: str) -> str:
+    return f"neoc-{name}.toml"
+
+
+def read_folder(folder: Path) -> tuple[dict[str, dict], list[str]]:
+    """The modules neoc installed in ``folder`` (by name), and the files in it that neoc did not put there."""
+    managed: dict[str, dict] = {}
+    if not folder.is_dir():
+        return managed, []
+    for side in sorted(folder.glob("neoc-*.toml")):
+        data = tomllib.loads(side.read_text())
+        managed[data["name"]] = data
+    owned = {sidecar_name(n) for n in managed} | {f for d in managed.values() for f in d.get("files", [])}
+    unmanaged = sorted(
+        p.name for p in folder.iterdir()
+        if p.name not in owned and (p.is_dir() or p.suffix in (".so", ".dylib", ".dll", ".luau", ".lua"))
+    )
+    return managed, unmanaged
+
+
+def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = None) -> None:
+    folder = (ctx.cwd / folder_arg).resolve()
+    spec = specs.parse(text)
+    network = ctx.network(None)
+    solver = Solver(network, ctx.host)
+    names = solver.module_names(spec, str(ctx.cwd))
+    if module is None:
+        if len(names) != 1:
+            raise FolderError(f"{spec.source_id(str(ctx.cwd))} has several modules: {', '.join(sorted(names))}", fix=f"add --module {sorted(names)[0]}")
+        module = next(iter(names))
+    managed, unmanaged = read_folder(folder)
+    roots = {n: d["spec"] for n, d in managed.items() if d.get("requested")}
+    source = spec.source_id(str(ctx.cwd))
+    if module in managed and managed[module]["source"] != source:
+        raise FolderError(
+            f"{folder_arg} already has {module} from {managed[module]['source']}",
+            fix=f"remove it first: delete {sidecar_name(module)} and its files",
+        )
+    roots[module] = spec.manifest_text() if spec.kind != "file" else f"file:{spec.absolute_path(str(ctx.cwd))}"
+    prefs: dict = {}
+    from .semver import Version
+
+    for d in managed.values():
+        if d["version"] != "dev":
+            prefs.setdefault((d["source"], d["name"]), set()).add(Version.parse(d["version"]))
+    resolution = Solver(network, ctx.host, prefs).solve(list(roots.items()), str(ctx.cwd))
+
+    by_name: dict[str, list] = {}
+    for p in resolution.packages.values():
+        by_name.setdefault(p.name, []).append(p)
+    for name, packages in sorted(by_name.items()):
+        if len(packages) > 1:
+            lines = []
+            for p in sorted(packages, key=lambda p: str(p.version)):
+                needers = [resolution.packages[r].label if r != ROOT else "you" for r in resolution.needed_by(p.key)]
+                lines.append(f"  {p.label} for {', '.join(needers)}")
+            raise FolderError(
+                f"a folder holds one version of each module, and this needs two versions of {name}:\n" + "\n".join(lines),
+                fix="use a project (neoc.toml), where both can be installed, or update the modules so they agree",
+            )
+
+    lock = lockfile.from_resolution(resolution, ctx.host, roots, {})
+    ext = library_ext(ctx.host.target)
+    plan: dict[str, list[str]] = {}
+    for key, p in lock.packages.items():
+        files = [f"neoc-{p.name}.{ext}"] if p.kind == "native" else [p.name]
+        plan[p.name] = files
+        for f in files:
+            if f in unmanaged:
+                raise FolderError(f"{folder_arg}/{f} is already there and neoc did not install it", fix="move or delete it, then install again")
+    store = Store(ctx.home)
+    fetched: list[str] = []
+    folder.mkdir(parents=True, exist_ok=True)
+    new_names = set(plan)
+    for name in sorted(set(managed) - new_names):
+        for f in managed[name].get("files", []):
+            _delete(folder / f)
+        (folder / sidecar_name(name)).unlink(missing_ok=True)
+        ctx.say(f"Removed {name} {managed[name]['version']} (nothing needs it now)")
+    for key in sorted(lock.packages):
+        p = lock.packages[key]
+        build = p.build_for(ctx.host)
+        assert build is not None
+        installed = store.install(p, build, network, ctx.host.target, fetched)
+        previous = managed.get(p.name)
+        unchanged = previous is not None and previous.get("sha256") == build.sha256
+        if not unchanged:
+            if p.kind == "native":
+                assert installed.library is not None
+                shutil.copyfile(installed.library, folder / plan[p.name][0])
+            else:
+                target = folder / p.name
+                _delete(target)
+                shutil.copytree(installed.root, target, ignore=shutil.ignore_patterns(".complete"))
+        requested = p.name in roots
+        spec_text = roots.get(p.name) or _spec_for(p)
+        deps = {n: f"{lock.packages[k].source} {lock.packages[k].version}" for n, k in p.dependencies.items()}
+        (folder / sidecar_name(p.name)).write_text(
+            "# written by neoc module install; it says where this module came from\n"
+            + table("", {
+                "name": p.name, "version": p.version, "source": p.source, "kind": p.kind, "sha256": build.sha256,
+                "files": plan[p.name], "requested": requested, "spec": spec_text, "dependencies": deps,
+            }) + "\n"
+        )
+        if unchanged:
+            continue
+        verb = "Updated" if previous is not None else "Installed"
+        detail = f" (was {previous['version']})" if previous is not None and previous["version"] != p.version else ""
+        ctx.say(f"{verb} {p.name} {p.version}{detail} → {folder_arg.rstrip('/')}/{plan[p.name][0]}")
+    natives = sorted(p.name for p in lock.packages.values() if p.kind == "native")
+    if natives:
+        ctx.say(f"Native code runs with your full permissions; allow it when you run: --allow {','.join(natives)}")
+
+
+def _spec_for(p: lockfile.LockedPackage) -> str:
+    if p.source.startswith("file://"):
+        return "file:" + p.source[len("file://"):]
+    if p.version != "dev" and not p.source.startswith("https://"):
+        return f"{p.source}#^{p.version}"
+    return p.source
+
+
+def _delete(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+def list_folder(ctx: Context, folder_arg: str) -> None:
+    folder = (ctx.cwd / folder_arg)
+    if not folder.is_dir():
+        raise FolderError(f"{folder_arg} is not a folder")
+    managed, unmanaged = read_folder(folder)
+    for name, d in managed.items():
+        how = "requested" if d.get("requested") else "needed by " + ", ".join(
+            sorted(n for n, other in managed.items() if name in other.get("dependencies", {}))
+        )
+        ctx.say(f"{name} {d['version']}  {d['source']}  {d['kind']}  {how}")
+    for f in unmanaged:
+        ctx.say(f"{f}  unmanaged (not installed by neoc)")
+    if not managed and not unmanaged:
+        ctx.say("No modules")
+
+
+def init_from(ctx: Context, folder_arg: str) -> None:
+    from . import manifest as manifests
+
+    if (ctx.cwd / manifests.FILE).exists():
+        raise FolderError(f"{manifests.FILE} already exists here", fix="add the folder's modules to it with neoc add")
+    managed, unmanaged = read_folder(ctx.cwd / folder_arg)
+    requested = {n: d for n, d in managed.items() if d.get("requested")}
+    if not requested:
+        raise FolderError(f"{folder_arg} has no modules installed by neoc", fix="neoc init --from needs the neoc-<name>.toml files neoc module install writes")
+    lines = ["[dependencies]"]
+    for name, d in sorted(requested.items()):
+        spec = d["spec"]
+        parsed = specs.parse(spec)
+        if parsed.kind == "forge" and parsed.requirement is None and d["version"] != "dev":
+            spec = parsed.with_requirement(Requirement.parse(f"^{d['version']}")).manifest_text()
+        lines.append(f'{name} = "{spec}"')
+    (ctx.cwd / manifests.FILE).write_text("\n".join(lines) + "\n")
+    ctx.say(f"Found {len(managed)} module(s) in {folder_arg}; wrote neoc.toml with:")
+    for line in lines[1:]:
+        ctx.say(f"  {line}")
+    for f in unmanaged:
+        ctx.say(f"note: {folder_arg}/{f} was not installed by neoc, so neoc.toml cannot say where it came from")
+    natives = sorted(n for n, d in requested.items() if d["kind"] == "native")
+    ctx.say("Next: neoc install" + (f"; allow native modules with neoc add <source> ({', '.join(natives)})" if natives else ""))

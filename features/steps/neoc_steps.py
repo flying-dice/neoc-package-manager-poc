@@ -1,0 +1,552 @@
+"""Steps: they set up what sources publish and what is on disk, run neoc, and read what it printed and wrote.
+
+They reach neoc only as a command (SPEC_NEOC) and judge results from its output and the files it leaves, read here
+with tomllib and the filesystem, never with neoc's own code.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from behave import given, then, when
+
+ABI = "neoc-module/1 luau/0.705 mlua/0.12.2+neoc{}"
+
+
+# --- running neoc ---------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Result:
+    code: int
+    out: str
+    err: str
+
+
+def _abi(context, version: str) -> str:
+    return context.world["abis"].get(version, ABI.format(version))
+
+
+def _env(context) -> dict:
+    (context.scratch / "world.json").write_text(json.dumps(context.world))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("NEOC_", "LUA_"))}
+    env.update({
+        "NEOC_WORLD": str(context.scratch / "world.json"),
+        "NEOC_HOME": str(context.home),
+        "NEOC_LOG": str(context.log),
+    })
+    env.update(context.extra_env)
+    return env
+
+
+def run_neoc(context, command: str, answer: str | None = None) -> Result:
+    argv = shlex.split(command)
+    assert argv and argv[0] == "neoc", f"a command starts with neoc: {command}"
+    proc = subprocess.run(
+        context.neoc + argv[1:],
+        cwd=context.cwd,
+        env=_env(context),
+        input=(answer + "\n") if answer is not None else "",
+        capture_output=True,
+        text=True,
+    )
+    return Result(proc.returncode, proc.stdout, proc.stderr)
+
+
+def _snapshot(context):
+    context.snapshot = {
+        name: (context.project / name).read_text() if (context.project / name).exists() else None
+        for name in ("neoc.toml", "neoc.lock")
+    }
+    context.log.write_text("")
+
+
+def _result(context) -> Result:
+    assert context.result is not None, "no command has run"
+    return context.result
+
+
+def _show(result: Result) -> str:
+    return f"\n--- exit {result.code}\n--- stdout\n{result.out}--- stderr\n{result.err}"
+
+
+# --- the world: what sources publish -------------------------------------------------------------------------------
+
+
+def _split(cell: str) -> list[str]:
+    return [part.strip() for part in re.split(r"[,;]", cell or "") if part.strip()]
+
+
+def _module_row(row, columns) -> dict:
+    get = lambda key, default="": (row[key].strip() if key in columns and row[key] is not None else default)  # noqa: E731
+    kind = get("kind", "native")
+    module = {"name": get("module"), "kind": kind}
+    tag = get("tag")
+    version = get("version") or re.sub(r"^(?:[A-Za-z_][A-Za-z0-9_]*-)?v", "", tag)
+    module["version"] = version
+    deps = {}
+    for part in [p.strip() for p in get("depends on").split(";") if p.strip()]:
+        name, _, source = part.partition("=")
+        deps[name.strip()] = source.strip()
+    module["dependencies"] = deps
+    if kind == "native":
+        module["targets"] = _split(get("platforms", "aarch64-apple-darwin, x86_64-unknown-linux-gnu"))
+        module["neoc"] = _split(get("neoc", "0.2.0"))
+    else:
+        module["files"] = _split(get("files", "init.luau"))
+    return module
+
+
+@given("{source} publishes")
+def publishes(context, source):
+    entry = context.world["sources"].setdefault(source, {"releases": []})
+    columns = context.table.headings
+    for row in context.table:
+        tag = row["tag"].strip()
+        release = next((r for r in entry["releases"] if r["tag"] == tag), None)
+        if release is None:
+            release = {"tag": tag, "modules": [], "commit": f"c0ffee{len(entry['releases'])}"}
+            entry["releases"].append(release)
+        if "yanked" in columns and row["yanked"].strip() == "yes":
+            release["yanked"] = True
+        if "index" in columns and row["index"].strip() == "missing":
+            release["no_index"] = True
+        if row["module"].strip():
+            release["modules"].append(_module_row(row, columns))
+
+
+@given('the https folder {url} holds')
+def folder_holds(context, url):
+    modules = [_module_row(row, context.table.headings) for row in context.table]
+    context.world["sources"][url] = {"release": {"tag": "v" + modules[0]["version"], "modules": modules}}
+
+
+@given('{source} is private, readable with the token "{token}"')
+def private(context, source, token):
+    entry = context.world["sources"].setdefault(source, {"releases": []})
+    entry.update({"private": True, "token": token})
+
+
+@given('{variable} is set to "{value}"')
+def set_env(context, variable, value):
+    context.extra_env[variable] = value
+
+
+@given("release {tag} of {source} has had its files replaced")
+def replaced(context, tag, source):
+    next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["replaced"] = True
+
+
+@given("release {tag} of {source} has been deleted")
+def deleted(context, tag, source):
+    releases = context.world["sources"][source]["releases"]
+    releases[:] = [r for r in releases if r["tag"] != tag]
+
+
+@given("release {tag} of {source} is yanked")
+def yanked(context, tag, source):
+    next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["yanked"] = True
+
+
+@given("{source} cannot be reached")
+def unreachable(context, source):
+    context.world["sources"][source]["unreachable"] = True
+
+
+@given("the mirror {url} has a copy of {source} with altered files")
+def mirror_altered(context, url, source):
+    context.world["mirrors"].setdefault(url, {"tamper": [], "missing": []})["tamper"].append(source)
+
+
+@given("the mirror {url} has a copy of {source}")
+def mirror_copy(context, url, source):
+    context.world["mirrors"].setdefault(url, {"tamper": [], "missing": []})
+
+
+@given("the mirror {url} has no copy of {source}")
+def mirror_missing(context, url, source):
+    context.world["mirrors"].setdefault(url, {"tamper": [], "missing": []})["missing"].append(source)
+
+
+@given('my user config has the mirror "{prefix}" = "{url}"')
+def user_mirror(context, prefix, url):
+    config = context.home / "config.toml"
+    text = config.read_text() if config.exists() else "[mirrors]\n"
+    config.write_text(text + f'"{prefix}" = "{url}"\n')
+
+
+@given("this machine is {target} running neoc {version}")
+def machine(context, target, version):
+    context.extra_env.update({"NEOC_TARGET": target, "NEOC_VERSION": version})
+
+
+@given("neoc {newer} builds native modules the same way as neoc {older}")
+def same_abi(context, newer, older):
+    context.world["abis"][newer] = _abi(context, older)
+
+
+# --- files on disk ---------------------------------------------------------------------------------------------------
+
+
+def _path(context, relative: str) -> Path:
+    return (context.project / relative).resolve()
+
+
+@given("neoc.toml holds {lines}")
+def toml_holds(context, lines):
+    (context.project / "neoc.toml").write_text(lines + "\n")
+
+
+@given("an earlier fetch was interrupted, leaving half-written modules in the store")
+def interrupted(context):
+    lock = tomllib.loads((context.project / "neoc.lock").read_text())
+    target = context.extra_env["NEOC_TARGET"]
+    for package in lock["package"]:
+        for build in package["builds"]:
+            if build["target"] in (target, "any"):
+                for name in (build["sha256"], build["sha256"] + ".partial"):
+                    folder = context.home / "store" / name
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "half").write_text("half-written\n")
+
+
+@given("neoc.toml contains")
+def toml_contains(context):
+    (context.project / "neoc.toml").write_text(context.text.strip() + "\n")
+
+
+@given('the file "{relative}" contains')
+def file_contains(context, relative):
+    path = _path(context, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(context.text + "\n")
+
+
+@given('the file "{relative}" exists')
+def file_exists(context, relative):
+    path = _path(context, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("-- a file\n")
+
+
+@given('a native library "{file}" built for neoc {version} is in "{folder}"')
+def native_library(context, file, version, folder):
+    path = _path(context, folder) / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x7fELF fake library\x00" + _abi(context, version).encode() + b"\x00")
+
+
+@given('a library "{file}" that is not a neoc module is in "{folder}"')
+def foreign_library(context, file, folder):
+    path = _path(context, folder) / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x7fELF some other library\x00")
+
+
+@given('a Luau module {name} with the files {files} is in "{folder}"')
+def luau_module(context, name, files, folder):
+    root = _path(context, folder)
+    root.mkdir(parents=True, exist_ok=True)
+    for file in _split(files):
+        (root / file).parent.mkdir(parents=True, exist_ok=True)
+        (root / file).write_text(f"-- {name}: {file}\n")
+    (root / "neoc.toml").write_text(f'[module]\nname = "{name}"\n')
+
+
+@given('the module in "{folder}" depends on {name} = "{source}"')
+def local_depends(context, folder, name, source):
+    path = _path(context, folder) / "neoc.toml"
+    text = path.read_text() if path.exists() else ""
+    if "[dependencies]" not in text:
+        text += "\n[dependencies]\n"
+    path.write_text(text + f'{name} = "{source}"\n')
+
+
+@given('I am in the folder "{relative}"')
+def in_folder(context, relative):
+    context.cwd = _path(context, relative)
+    context.cwd.mkdir(parents=True, exist_ok=True)
+
+
+@given("the store is empty")
+def empty_store(context):
+    import shutil
+
+    shutil.rmtree(context.home / "store", ignore_errors=True)
+
+
+@given('I ran "{command}" and answered "{answer}"')
+def ran_answered(context, command, answer):
+    result = run_neoc(context, command, answer)
+    assert result.code == 0, _show(result)
+
+
+@given('I ran "{command}"')
+def ran(context, command):
+    result = run_neoc(context, command)
+    assert result.code == 0, _show(result)
+
+
+# --- the one action -------------------------------------------------------------------------------------------------
+
+
+@when('I run "{command}" and answer "{answer}"')
+def i_run_answer(context, command, answer):
+    _snapshot(context)
+    context.result = run_neoc(context, command, answer)
+
+
+@when('I run "{command}"')
+def i_run(context, command):
+    _snapshot(context)
+    context.result = run_neoc(context, command)
+
+
+@when("the project's code requires \"{name}\"")
+def project_requires(context, name):
+    _snapshot(context)
+    context.result = run_neoc(context, f"neoc require {shlex.quote(name)}")
+
+
+@when("the project's code requires an empty name")
+def project_requires_empty(context):
+    _snapshot(context)
+    context.result = run_neoc(context, "neoc require ''")
+
+
+@when("the project's code requires \"{name}\", allowing {allow}")
+def project_requires_allowing(context, name, allow):
+    _snapshot(context)
+    context.result = run_neoc(context, f"neoc require {shlex.quote(name)} --allow {allow}")
+
+
+@when("the code of {module} requires \"{name}\"")
+def module_requires(context, module, name):
+    _snapshot(context)
+    context.result = run_neoc(context, f"neoc require {shlex.quote(name)} --from {module}")
+
+
+@when('the app in "{folder}" requires "{name}"')
+def app_requires(context, folder, name):
+    _snapshot(context)
+    context.result = run_neoc(context, f"neoc require {shlex.quote(name)} --app {folder}")
+
+
+@when('the app in "{folder}" requires "{name}", allowing {allow}')
+def app_requires_allowing(context, folder, name, allow):
+    _snapshot(context)
+    context.result = run_neoc(context, f"neoc require {shlex.quote(name)} --app {folder} --allow {allow}")
+
+
+# --- what is observed ------------------------------------------------------------------------------------------------
+
+
+@then("it succeeds")
+def succeeds(context):
+    result = _result(context)
+    assert result.code == 0, _show(result)
+
+
+@then('it fails saying "{text}"')
+def fails_saying(context, text):
+    result = _result(context)
+    assert result.code != 0, _show(result)
+    flat = " ".join(result.err.split())
+    assert " ".join(text.split()) in flat, f"expected the error to say {text!r}" + _show(result)
+
+
+@then('the fix is "{text}"')
+def fix_is(context, text):
+    result = _result(context)
+    fix = next((line.strip()[len("fix: "):] for line in result.err.splitlines() if line.strip().startswith("fix: ")), None)
+    assert fix is not None and text in fix, f"expected the fix {text!r}" + _show(result)
+
+
+@then("the output says")
+def output_says(context):
+    result = _result(context)
+    lines = [line.rstrip() for line in result.out.splitlines()]
+    at = 0
+    for expected in [line.rstrip() for line in context.text.splitlines() if line.strip()]:
+        while at < len(lines) and lines[at].strip() != expected.strip():
+            at += 1
+        assert at < len(lines), f"expected, in order, the line {expected!r}" + _show(result)
+        at += 1
+
+
+@then('the output mentions "{text}"')
+def output_mentions(context, text):
+    result = _result(context)
+    assert text in result.out, f"expected {text!r} in the output" + _show(result)
+
+
+@then('the output does not mention "{text}"')
+def output_not_mentions(context, text):
+    result = _result(context)
+    assert text not in result.out, f"did not expect {text!r} in the output" + _show(result)
+
+
+@then("neoc.toml is")
+def toml_is(context):
+    actual = (context.project / "neoc.toml").read_text()
+    assert actual.strip() == context.text.strip(), f"neoc.toml is:\n{actual}"
+
+
+@then("neoc.toml is unchanged")
+def toml_unchanged(context):
+    path = context.project / "neoc.toml"
+    now = path.read_text() if path.exists() else None
+    assert now == context.snapshot.get("neoc.toml"), f"neoc.toml changed to:\n{now}"
+
+
+@then("neoc.lock is unchanged")
+def lock_unchanged(context):
+    path = context.project / "neoc.lock"
+    now = path.read_text() if path.exists() else None
+    assert now == context.snapshot.get("neoc.lock"), "neoc.lock changed"
+
+
+@then("there is no neoc.toml")
+def no_toml(context):
+    assert not (context.project / "neoc.toml").exists()
+
+
+def _lock(context) -> dict:
+    path = context.project / "neoc.lock"
+    assert path.exists(), "there is no neoc.lock" + _show(_result(context))
+    return tomllib.loads(path.read_text())
+
+
+@then("neoc.lock has {name} at {versions}")
+def lock_versions(context, name, versions):
+    found = sorted(p["version"] for p in _lock(context).get("package", []) if p["name"] == name)
+    assert found == sorted(_split(versions)), f"neoc.lock has {name} at {found}"
+
+
+@then('neoc.lock has {name} {version} from the folder "{relative}"')
+def lock_has_local(context, name, version, relative):
+    source = "file://" + str(_path(context, relative))
+    found = [(p["name"], p["version"], p["source"]) for p in _lock(context).get("package", [])]
+    assert (name, version, source) in found, f"neoc.lock has {found}"
+
+
+@then("neoc.lock has {name} {version} from {source}")
+def lock_has(context, name, version, source):
+    found = [(p["name"], p["version"], p["source"]) for p in _lock(context).get("package", [])]
+    assert (name, version, source) in found, f"neoc.lock has {found}"
+
+
+@then("neoc.lock does not have {name}")
+def lock_lacks(context, name):
+    found = [p["name"] for p in _lock(context).get("package", [])]
+    assert name not in found, f"neoc.lock has {found}"
+
+
+@then("neoc.lock has builds of {name} for {targets}")
+def lock_builds(context, name, targets):
+    package = next(p for p in _lock(context)["package"] if p["name"] == name)
+    have = sorted(b["target"] for b in package["builds"])
+    assert have == sorted(_split(targets)), f"{name} has builds for {have}"
+
+
+@then("neoc.lock records the permission for {name} as {source}")
+def lock_grant(context, name, source):
+    grants = _lock(context).get("grants", {})
+    assert grants.get(name) == source, f"grants are {grants}"
+
+
+@then("neoc.lock records no permission for {name}")
+def lock_no_grant(context, name):
+    grants = _lock(context).get("grants", {})
+    assert name not in grants, f"grants are {grants}"
+
+
+@then("it loads {name} {version} from {source}")
+def loads_from(context, name, version, source):
+    result = _result(context)
+    assert result.code == 0, _show(result)
+    assert f"from {name} {version}, {source}" in result.out, f"expected {name} {version} from {source}" + _show(result)
+
+
+@then("it loads the Luau file {file} of {name} {version}")
+def loads_luau_file(context, file, name, version):
+    result = _result(context)
+    assert result.code == 0, _show(result)
+    match = re.search(r"loaded \S+: (\S+) from (\S+) (\S+),", result.out)
+    assert match and match[1].endswith("/" + file) and match[2] == name and match[3] == version, _show(result)
+
+
+@then('it loads "{relative}" through {searcher}')
+def loads_path(context, relative, searcher):
+    result = _result(context)
+    assert result.code == 0, _show(result)
+    match = re.search(r"loaded \S+: (\S+)(?: \((\S+)\))? via (\S+)", result.out)
+    assert match, _show(result)
+    assert Path(match[1]).resolve() == _path(context, relative) or match[1] == relative, f"loaded {match[1]}" + _show(result)
+    assert match[3] == searcher, f"through {match[3]}" + _show(result)
+
+
+@then('it loads "{relative}"')
+def loads_file(context, relative):
+    result = _result(context)
+    assert result.code == 0, _show(result)
+    match = re.search(r"loaded \S+: (\S+)", result.out)
+    assert match and Path(match[1]).resolve() == _path(context, relative), f"expected {relative}" + _show(result)
+
+
+@then("its entry point is {symbol}")
+def entry_point(context, symbol):
+    result = _result(context)
+    assert f"({symbol})" in result.out, f"expected entry point {symbol}" + _show(result)
+
+
+@then("it is a built-in module")
+def builtin(context):
+    result = _result(context)
+    assert result.code == 0 and ": built in" in result.out, _show(result)
+
+
+def _log(context) -> list[str]:
+    return context.log.read_text().splitlines() if context.log.exists() else []
+
+
+@then("nothing was downloaded")
+def nothing_downloaded(context):
+    downloads = [line for line in _log(context) if line.startswith("download ")]
+    assert not downloads, f"downloaded: {downloads}"
+
+
+@then("nothing was read from the network")
+def nothing_read(context):
+    assert not _log(context), f"network: {_log(context)}"
+
+
+@then("{source} was read through {place}")
+def read_through(context, source, place):
+    assert f"read {source} via {place}" in _log(context), f"network: {_log(context)}"
+
+
+@then("{name} {version} was downloaded through {place}")
+def downloaded_through(context, name, version, place):
+    assert any(line.startswith(f"download {name} {version} ") and line.endswith(f"via {place}") for line in _log(context)), f"network: {_log(context)}"
+
+
+@then('the folder "{relative}" holds')
+def folder_holds_files(context, relative):
+    root = _path(context, relative)
+    have = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    want = sorted(line.strip() for line in context.text.splitlines() if line.strip())
+    assert have == want, f"{relative} holds {have}"
+
+
+@then('"{relative}" says {key} = "{value}"')
+def toml_file_says(context, relative, key, value):
+    data = tomllib.loads(_path(context, relative).read_text())
+    assert str(data.get(key)) == value, f"{relative} has {key} = {data.get(key)!r}"

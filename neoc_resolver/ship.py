@@ -1,0 +1,133 @@
+"""Leaving the project behind: a shipped app carries its resolved tree, so it runs without neoc.toml.
+
+- ``neoc compile --target T`` freezes the tree and the files for one platform into the app. It runs offline.
+- ``neoc bundle`` freezes the tree with every platform's download address and checksum; the machine it lands on
+  fetches its own platform's files (checked against those checksums). ``--vendor`` puts every platform's files in
+  as well, so it runs offline anywhere.
+
+Either way the app holds ``neoc.lock`` (the frozen tree) and ``neoc-app.toml`` (what kind of app it is and the
+permissions it asks for), and ``require`` inside it searches exactly as it did in the project. A ``file:`` module is
+always copied in as it is at that moment, because its path means nothing on another machine.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from . import lock as lockfile
+from . import manifest as manifests
+from .errors import ShipError
+from .index import Host, library_ext
+from .project import Context, _require_manifest, sync
+from .runtime import Tree, TreeModule
+from .store import Store
+from .tomlout import table
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
+
+APP_FILE = "neoc-app.toml"
+
+
+def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: lockfile.LockedBuild, target: str, out: Path) -> str:
+    """Copy one build into the app under lib/<sha256>/ and return that folder, relative to the app."""
+    store = Store(ctx.home)
+    installed = store.install(package, build, ctx.network(manifest), target, [])
+    folder = out / "lib" / build.sha256
+    folder.mkdir(parents=True)
+    if package.kind == "native":
+        assert installed.library is not None
+        shutil.copyfile(installed.library, folder / f"neoc-{package.name}.{library_ext(target)}")
+    else:
+        for file in package.luau_files or ["init.luau"]:
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(installed.root / file, folder / file)
+    return f"lib/{build.sha256}"
+
+
+def compile_app(ctx: Context, target: str, out_arg: str) -> None:
+    manifest = _require_manifest(ctx)
+    lock = sync(ctx, manifest)
+    out = (ctx.cwd / out_arg)
+    missing = []
+    for p in lock.packages.values():
+        if p.build_for_target(target) is None:
+            missing.append(f"  {p.label} ({p.source}) has builds for: {', '.join(sorted(b.target for b in p.builds)) or 'none'}")
+    if missing:
+        raise ShipError(f"cannot compile for {target}:\n" + "\n".join(missing), fix=f"choose a target every module is built for, or ask their authors to build for {target}")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
+    for key, p in lock.packages.items():
+        build = p.build_for_target(target)
+        assert build is not None
+        if p.is_local:
+            ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
+        where = _copy_build(ctx, manifest, p, build, target, out)
+        frozen.packages[key] = lockfile.LockedPackage(
+            p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, where, p.luau_files, p.dependencies,
+            [lockfile.LockedBuild(build.target, build.abi, build.file, build.sha256, "")],
+        )
+    lockfile.write(out, frozen)
+    (out / APP_FILE).write_text(table("", {"kind": "compiled", "target": target, "allow": manifest.allow}) + "\n")
+    ctx.say(f"Compiled for {target} into {out_arg} ({len(lock.packages)} module(s) inside)")
+
+
+def bundle_app(ctx: Context, out_arg: str, vendor: bool) -> None:
+    manifest = _require_manifest(ctx)
+    lock = sync(ctx, manifest)
+    out = (ctx.cwd / out_arg)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
+    for key, p in lock.packages.items():
+        path = ""
+        if p.is_local or vendor:
+            for build in p.builds:
+                path = _copy_build(ctx, manifest, p, build, build.target if build.target != "any" else ctx.host.target, out)
+            if p.is_local:
+                ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
+        frozen.packages[key] = lockfile.LockedPackage(
+            p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, path if p.is_local else "",
+            p.luau_files, p.dependencies, list(p.builds),
+        )
+    lockfile.write(out, frozen)
+    (out / APP_FILE).write_text(table("", {"kind": "bundle", "vendored": vendor, "allow": manifest.allow}) + "\n")
+    ctx.say(f"Bundled into {out_arg}" + (" with every platform's files" if vendor else "; each machine fetches its own platform's files"))
+
+
+def app_tree(ctx: Context, app_arg: str) -> Tree:
+    """The tree of a shipped app, ready for ``require``: no neoc.toml involved."""
+    app = (ctx.cwd / app_arg)
+    info_path = app / APP_FILE
+    if not info_path.is_file():
+        raise ShipError(f"{app_arg} is not a compiled or bundled neoc app (it has no {APP_FILE})")
+    info = tomllib.loads(info_path.read_text())
+    lock = lockfile.read(app)
+    assert lock is not None
+    host = ctx.host
+    if info["kind"] == "compiled" and info["target"] != host.target:
+        raise ShipError(f"{app_arg} was compiled for {info['target']}, and this machine is {host.target}", fix=f"compile it with --target {host.target}")
+    modules: dict[str, TreeModule] = {}
+    network = ctx.network(None)
+    store = Store(ctx.home)
+    for key, p in lock.packages.items():
+        build = p.build_for_target(host.target)
+        if build is None:
+            raise ShipError(f"{app_arg} has no {host.target} build of {p.label}", fix="bundle it on a machine where every module has a build for this platform")
+        vendored = app / "lib" / build.sha256
+        if vendored.is_dir():  # compiled, vendored, or a local module (always copied in)
+            root = vendored
+        else:
+            root = store.install(p, build, network, host.target, []).root
+        library = root / f"neoc-{p.name}.{library_ext(host.target)}" if p.kind == "native" else None
+        modules[key] = TreeModule(key, p.name, p.version, p.source, p.kind, root, library, p.luau_files)
+    return Tree(modules, lock.edges(), list(info.get("allow", [])), dict(lock.grants))
+
+
+__all__ = ["compile_app", "bundle_app", "app_tree", "Host", "manifests"]
