@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import safepath, tomlout
-from .errors import LockError
+from .errors import IntegrityError, LockError
 from .index import Host
 from .semver import Version
 from .solver import ROOT, Package, Resolution
@@ -120,15 +120,44 @@ def release_url(source: str, tag: str, file: str) -> str:
     return source + file  # an https: folder
 
 
-def from_resolution(resolution: Resolution, host: Host, dependencies: dict[str, str], grants: dict[str, str]) -> Lock:
+def from_resolution(
+    resolution: Resolution, host: Host, dependencies: dict[str, str], grants: dict[str, str],
+    previous: Lock | None = None, accept: frozenset[str] | None = frozenset(),
+) -> Lock:
+    """The lock for a resolution. A package that ``previous`` already locked at the same version and source keeps the
+    commit and checksums recorded there: a release that changed since is refused unless its name is in ``accept``
+    (what ``neoc update`` was asked to update; None accepts everything)."""
     packages: dict[str, LockedPackage] = {}
     for key, p in sorted(resolution.packages.items()):
         packages[key] = _locked(p, resolution.edges.get(key, {}), host)
+        old = previous.packages.get(key) if previous else None
+        if old is not None and not old.is_local and accept is not None and p.name not in accept:
+            packages[key] = _kept(old, packages[key])
     # a permission stays while a module of that name is in the tree, even if its source changed: then it is the
     # record of what was allowed, so neoc can say "allowed from X, but this comes from Y"
     names = {p.name for p in packages.values()}
     kept = {n: s for n, s in grants.items() if n in names}
     return Lock(host.neoc, host.abi, dict(dependencies), dict(resolution.edges.get(ROOT, {})), packages, kept)
+
+
+def _kept(old: LockedPackage, new: LockedPackage) -> LockedPackage:
+    """``new`` with ``old``'s provenance, after checking that the release has not changed since ``old`` was locked."""
+    if new.commit != old.commit:
+        raise IntegrityError(moved_message(old.source, old.tag, new.commit, old.commit), fix=f"run `neoc update {old.name}` if the move is expected")
+    recorded = {(b.target, b.abi): b for b in old.builds}
+    if any((b.target, b.abi) in recorded and recorded[(b.target, b.abi)].sha256 != b.sha256 for b in new.builds):
+        raise IntegrityError(
+            f"{old.label}'s files in release {old.tag} of {old.source} were replaced after neoc.lock was written",
+            fix=f"if the new files are expected, run `neoc update {old.name}`; otherwise ask the publisher why the release changed",
+        )
+    added = [b for b in new.builds if (b.target, b.abi) not in recorded]  # a platform the release did not have before
+    new.builds = sorted(old.builds + added, key=lambda b: b.target)
+    new.index_sha256 = old.index_sha256
+    return new
+
+
+def moved_message(source: str, tag: str, now: str, recorded: str) -> str:
+    return f"release {tag} of {source} now points at commit {now}, not {recorded} as neoc.lock records"
 
 
 def _locked(p: Package, deps: dict[str, str], host: Host) -> LockedPackage:

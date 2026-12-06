@@ -65,7 +65,7 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | `neoc.lock` is checked whole when read (every table's fields and types, every dependency resolved) and written under a temporary name, then renamed | `lockfile.feature` |
 | Releases found by `v*` and `<module>-v*` tags; broken releases skipped with a note; yanking | `publishing.feature` |
 | Builds chosen by platform and module ABI | `platforms.feature` |
-| Mirrors, and checksums on every download | `mirrors-and-integrity.feature` |
+| Mirrors, and checksums on every download; a locked package keeps its recorded commit and checksums through every other change, a release that moved or was rebuilt is refused until `neoc update <name>` accepts it, and fetching a locked build checks its tag still points at the locked commit | `mirrors-and-integrity.feature` |
 | `file:` modules are live; a published module cannot depend on a path | `local-modules.feature` |
 | Folder installs: one version per name, never overwrite or replace a file neoc did not install (whatever its name), sidecar files; installing again repairs missing or changed files and removes ones the new version no longer has | `folders.feature` |
 | `compile` and `bundle` freeze the tree; they build beside the output and replace only an app neoc made, once the new one is complete | `shipping.feature` |

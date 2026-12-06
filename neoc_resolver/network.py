@@ -228,6 +228,12 @@ class Network:
         self._log(f"download {name} {version} {target} via {place}")
         return self.artifact_bytes(source_id, name, version, target, abi, data, tampered=self._tampered(source_id, place)), place
 
+    def current_commit(self, source_id: str, tag: str) -> str:
+        """The commit a release's tag points at today, or "" when the source has no such release (or records no commit)."""
+        entry, _ = self._source(source_id)
+        data = next((r for r in entry.get("releases", [entry.get("release")]) if r and r.get("tag") == tag), {})
+        return data.get("commit", "")
+
     def current_sha(self, source_id: str, tag: str, name: str, target: str, abi: str | None) -> str:
         """What the source's index says a build's checksum is today (to tell a replaced release from a damaged download)."""
         entry, _ = self._source(source_id)

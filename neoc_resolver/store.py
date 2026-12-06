@@ -23,7 +23,7 @@ from pathlib import Path
 from . import safepath
 from .errors import IntegrityError
 from .index import Host, library_ext
-from .lock import Lock, LockedBuild, LockedPackage
+from .lock import Lock, LockedBuild, LockedPackage, moved_message
 from .network import Network, sha256
 
 
@@ -50,6 +50,12 @@ class Store:
             return Installed(root, Path(build.file) if package.kind == "native" else None)
         folder = self.folder(build.sha256)
         if not self.has(build.sha256):
+            now = network.current_commit(package.source, package.tag)
+            if package.commit and now and now != package.commit:
+                raise IntegrityError(
+                    moved_message(package.source, package.tag, now, package.commit),
+                    fix=f"if the move is expected, run `neoc update {package.name}`; otherwise ask the publisher why the tag moved",
+                )
             data, place = network.download(package.source, package.tag, package.name, package.version, build.target, build.abi)
             got = sha256(data)
             if got != build.sha256:

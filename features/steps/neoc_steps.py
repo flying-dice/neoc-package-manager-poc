@@ -144,6 +144,11 @@ def replaced(context, tag, source):
     next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["replaced"] = True
 
 
+@given("release {tag} of {source} has moved to commit {commit}")
+def moved(context, tag, source, commit):
+    next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["commit"] = commit
+
+
 @given("release {tag} of {source} has been deleted")
 def deleted(context, tag, source):
     releases = context.world["sources"][source]["releases"]
@@ -535,6 +540,12 @@ def lock_has(context, name, version, source):
 def lock_lacks(context, name):
     found = [p["name"] for p in _lock(context).get("package", [])]
     assert name not in found, f"neoc.lock has {found}"
+
+
+@then("neoc.lock records {name} at commit {commit}")
+def lock_commit(context, name, commit):
+    package = next(p for p in _lock(context)["package"] if p["name"] == name)
+    assert package.get("commit") == commit, f"{name} is at commit {package.get('commit')!r}"
 
 
 @then("neoc.lock has builds of {name} for {targets}")

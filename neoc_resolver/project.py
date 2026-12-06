@@ -92,7 +92,7 @@ def sync(ctx: Context, manifest: manifests.Manifest, locked: bool = False) -> lo
         raise LockError("there is no neoc.lock, and --locked forbids writing one", fix="run neoc install, and commit neoc.lock")
     prefs = lock.preferred() if lock else {}
     resolution = _resolve(ctx, manifest, manifest.dependencies, prefs)
-    new = lockfile.from_resolution(resolution, ctx.host, manifest.dependencies, lock.grants if lock else {})
+    new = lockfile.from_resolution(resolution, ctx.host, manifest.dependencies, lock.grants if lock else {}, lock)
     _report_changes(ctx, lock, new, resolution)
     lockfile.write(directory, new)
     return new
@@ -210,7 +210,7 @@ def add(ctx: Context, text: str, module: str | None = None, yes: bool = False) -
 
         deps[name] = spec.with_requirement(Requirement.parse(f"^{chosen.version}")).manifest_text()
     grants = dict(old.grants) if old else {}
-    new = lockfile.from_resolution(resolution, ctx.host, deps, grants)
+    new = lockfile.from_resolution(resolution, ctx.host, deps, grants, old)
     if unchanged and not _ungranted(new, manifest.allow):
         ctx.say(f"{name} is already a dependency ({existing})")
         return
@@ -256,7 +256,7 @@ def remove(ctx: Context, name: str) -> None:
         raise NeocError(f"{name} is not a dependency of this project")
     deps = {k: v for k, v in manifest.dependencies.items() if k != name}
     resolution = _resolve(ctx, manifest, deps, lock.preferred() if lock else {})
-    new = lockfile.from_resolution(resolution, ctx.host, deps, lock.grants if lock else {})
+    new = lockfile.from_resolution(resolution, ctx.host, deps, lock.grants if lock else {}, lock)
     manifests.remove_dependency(manifest, name)
     dropped = sorted(set(lock.grants if lock else {}) - set(new.grants))
     if dropped:
@@ -283,7 +283,9 @@ def update(ctx: Context, names: list[str], yes: bool = False) -> None:
     else:
         prefs = {}
     resolution = _resolve(ctx, manifest, manifest.dependencies, prefs)
-    new = lockfile.from_resolution(resolution, ctx.host, manifest.dependencies, lock.grants if lock else {})
+    new = lockfile.from_resolution(
+        resolution, ctx.host, manifest.dependencies, lock.grants if lock else {}, lock, frozenset(names) if names else None
+    )
     pending = _confirm_native(ctx, new, manifest.allow, yes)
     for p in pending:
         new.grants[p.name] = p.source
