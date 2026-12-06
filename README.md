@@ -16,6 +16,7 @@ exactly like Lua's `package.path` / `package.cpath`, with the project's dependen
 pip install behave coverage    # behave 1.3.3, coverage 7; Python 3.11+
 ./spec.sh                      # every scenario, then line coverage through the features (100%)
 ./spec.sh features/require.feature
+PYTHON=python3.11 ./spec.sh   # under another interpreter
 ```
 
 The neoc under test is handed in as `SPEC_NEOC`, the command that runs it. `spec.sh` sets it to the reference
