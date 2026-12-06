@@ -204,9 +204,7 @@ class Solver:
             assert self._best is not None
             raise ResolutionError(self._best.message, fix=self._best.fix)
         packages = {p.key: p for p in state.chosen.values()}
-        resolution = Resolution(packages, state.edges, list(self.notes))
-        self._check_cycles(resolution)
-        return resolution
+        return Resolution(packages, state.edges, list(self.notes))
 
     def _fail(self, state: _State, message: str, fix: str | None = None) -> None:
         # report the failure that got furthest; among equals the first, because later ones at the same depth are
@@ -216,7 +214,11 @@ class Solver:
             self._best = _Failure(depth, message, fix)
 
     def _search(self, state: _State, queue: tuple[Dep, ...]) -> _State | None:
-        if not queue:
+        if not queue:  # a complete tree; a circle in it is a failed choice, so older versions get their turn
+            circle = self._circle(state)
+            if circle is not None:
+                self._fail(state, circle, fix="a module cannot (indirectly) require itself; break the cycle in one of them")
+                return None
             return state
         dep, rest = queue[0], queue[1:]
         self.steps += 1
@@ -387,26 +389,25 @@ class Solver:
             return f"wait for a release built for neoc {self.host.neoc}, or use the neoc it was built for"
         return f"ask its author to build it for {self.host.target}"
 
-    def _check_cycles(self, resolution: Resolution) -> None:
-        graph = {k: set(v.values()) for k, v in resolution.edges.items() if k != ROOT}
+    def _circle(self, state: _State) -> str | None:
+        """The first circle in a complete tree, as an error message, or None."""
+        labels = {p.key: p.label for p in state.chosen.values()}
+        graph = {k: set(v.values()) for k, v in state.edges.items() if k != ROOT}
         visiting: list[str] = []
         done: set[str] = set()
 
-        def visit(node: str) -> None:
-            if node in done:
-                return
+        def visit(node: str) -> str | None:
             if node in visiting:
                 cycle = visiting[visiting.index(node):] + [node]
-                names = " → ".join(resolution.packages[k].label for k in cycle)
-                raise ResolutionError(f"modules depend on each other in a circle: {names}", fix="a module cannot (indirectly) require itself; break the cycle in one of them")
+                return "modules depend on each other in a circle: " + " → ".join(labels[k] for k in cycle)
+            if node in done:
+                return None
             visiting.append(node)
-            for child in sorted(graph.get(node, ())):
-                visit(child)
+            found = next((c for c in (visit(child) for child in sorted(graph.get(node, ()))) if c), None)
             visiting.pop()
             done.add(node)
+            return found
 
-        for node in sorted(graph):
-            visit(node)
-
+        return next((c for c in (visit(node) for node in sorted(graph)) if c), None)
 
 __all__ = ["Solver", "Resolution", "Package", "Dep", "ROOT", "package_key", "SourceError"]
