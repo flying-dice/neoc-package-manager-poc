@@ -334,6 +334,28 @@ def i_run(context, command):
     context.result = run_neoc(context, command)
 
 
+@when('{count:d} runs of "{command}" start at once, {rounds:d} times over, each time from an empty store')
+def runs_at_once(context, count, command, rounds):
+    import shutil
+
+    _snapshot(context)
+    argv = shlex.split(command)
+    assert argv and argv[0] == "neoc", f"a command starts with neoc: {command}"
+    env = _env(context)
+    context.results = []
+    for _ in range(rounds):
+        shutil.rmtree(context.home / "store", ignore_errors=True)
+        procs = [
+            subprocess.Popen(context.neoc + argv[1:], cwd=context.cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for _ in range(count)
+        ]
+        for p in procs:
+            out, err = p.communicate()
+            context.results.append(Result(p.returncode, out, err))
+    context.result = context.results[-1]
+
+
 @when("the project's code requires \"{name}\"")
 def project_requires(context, name):
     _snapshot(context)
@@ -377,6 +399,21 @@ def app_requires_allowing(context, folder, name, allow):
 def succeeds(context):
     result = _result(context)
     assert result.code == 0, _show(result)
+
+
+@then("every run succeeds")
+def every_run_succeeds(context):
+    failed = [r for r in context.results if r.code != 0]
+    assert not failed, f"{len(failed)} of {len(context.results)} failed:" + "".join(_show(r) for r in failed[:2])
+
+
+@then('running "{command}" again downloads nothing')
+def again_downloads_nothing(context, command):
+    context.log.write_text("")
+    result = run_neoc(context, command)
+    assert result.code == 0, _show(result)
+    downloads = [line for line in _log(context) if line.startswith("download ")]
+    assert not downloads, f"downloaded: {downloads}"
 
 
 @then('it fails saying "{text}"')

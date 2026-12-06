@@ -5,15 +5,18 @@
 
 Nothing is ever installed into a project. Two projects that use the same build share one folder; a build reached
 through a mirror and through its origin is one folder, because the key is the content. A folder is complete or
-absent (it is written under a temporary name and renamed), so an interrupted fetch never leaves half a module.
+absent (it is written under a temporary name of its own and renamed), so an interrupted fetch never leaves half a
+module, and several processes fetching the same build at once share one copy.
 
 ``file:`` modules are not copied: they are used where they are, which is what makes them live.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,21 +69,33 @@ class Store:
         return Installed(folder, lib)
 
     def _write(self, folder: Path, package: LockedPackage, data: bytes, target: str) -> None:
-        temp = folder.with_name(folder.name + ".partial")
-        if temp.exists():
-            shutil.rmtree(temp)
-        temp.mkdir(parents=True)
-        if package.kind == "native":
-            (temp / f"neoc-{package.name}.{library_ext(target)}").write_bytes(data)
-        else:
-            for file in package.luau_files or ["init.luau"]:
-                path = safepath.inside(temp, file)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(f"-- {package.name} {package.version}: {file}\n")
-        (temp / ".complete").write_text(package.key + "\n")
-        if folder.exists():
-            shutil.rmtree(folder)
-        os.replace(temp, folder)
+        """Write a build under a staging name of its own, then publish it whole. Several neoc processes can write the
+        same build at once: the first to publish wins and the others discard their copy, which is the same bytes."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        temp = Path(tempfile.mkdtemp(dir=self.root, prefix=folder.name + ".partial-"))
+        try:
+            if package.kind == "native":
+                (temp / f"neoc-{package.name}.{library_ext(target)}").write_bytes(data)
+            else:
+                for file in package.luau_files or ["init.luau"]:
+                    path = safepath.inside(temp, file)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f"-- {package.name} {package.version}: {file}\n")
+            (temp / ".complete").write_text(package.key + "\n")
+            while not self.has(folder.name):
+                try:
+                    os.rename(temp, folder)
+                except OSError:
+                    if not self.has(folder.name):  # what is there was left half-written: move it out of the way
+                        self._discard(folder)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
+
+    def _discard(self, folder: Path) -> None:
+        aside = Path(tempfile.mkdtemp(dir=self.root, prefix=folder.name + ".broken-"))
+        with contextlib.suppress(FileNotFoundError):
+            os.rename(folder, aside / folder.name)
+        shutil.rmtree(aside)
 
 
 def install_all(lock: Lock, store: Store, network: Network, host: Host) -> tuple[dict[str, Installed], list[str]]:

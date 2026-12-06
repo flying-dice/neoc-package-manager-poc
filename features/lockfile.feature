@@ -224,3 +224,27 @@ Feature: Get exactly the same modules on every machine, every time
       """
       Fetched simd_json 0.1.3
       """
+
+  Scenario: Several installs at once into one empty store all succeed and share one copy of each build
+    Given github:acme/kit publishes
+      | tag    | module | kind | files                                                  |
+      | v1.0.0 | a      | luau | init.luau, a1.luau, a2.luau, a3.luau, a4.luau, a5.luau |
+      | v1.0.0 | b      | luau | init.luau, b1.luau, b2.luau, b3.luau, b4.luau, b5.luau |
+      | v1.0.0 | c      | luau | init.luau, c1.luau, c2.luau, c3.luau, c4.luau, c5.luau |
+      | v1.0.0 | d      | luau | init.luau, d1.luau, d2.luau, d3.luau, d4.luau, d5.luau |
+      | v1.0.0 | e      | luau | init.luau, e1.luau, e2.luau, e3.luau, e4.luau, e5.luau |
+      | v1.0.0 | f      | luau | init.luau, f1.luau, f2.luau, f3.luau, f4.luau, f5.luau |
+    And neoc.toml contains
+      """
+      [dependencies]
+      a = "github:acme/kit#^1"
+      b = "github:acme/kit#^1"
+      c = "github:acme/kit#^1"
+      d = "github:acme/kit#^1"
+      e = "github:acme/kit#^1"
+      f = "github:acme/kit#^1"
+      """
+    And I ran "neoc install"
+    When 8 runs of "neoc install --locked" start at once, 3 times over, each time from an empty store
+    Then every run succeeds
+    And running "neoc install --locked" again downloads nothing
