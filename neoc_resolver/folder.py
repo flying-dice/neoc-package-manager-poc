@@ -140,7 +140,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
                 assert installed.library is not None
                 _place_file(installed.library, folder / plan[p.name][0])
             else:
-                _place_tree(installed.root, folder / p.name)
+                _place_tree(installed.root, p.luau_entries, folder / p.name)
         for stale in sorted(set(previous.get("files", []) if previous else []) - set(plan[p.name])):
             _delete(folder / stale)
         requested = p.name in roots
@@ -204,11 +204,14 @@ def _place_file(source: Path, destination: Path) -> None:
         Path(temp).unlink(missing_ok=True)
 
 
-def _place_tree(source: Path, destination: Path) -> None:
-    """Copy a Luau module's folder in beside its old copy, swap them, then remove the old one."""
+def _place_tree(source: Path, files: list[str], destination: Path) -> None:
+    """Copy a Luau module's files in beside its old copy, swap them, then remove the old one."""
     holder = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".neoc-"))
     try:
-        shutil.copytree(source, holder / "new", ignore=shutil.ignore_patterns(".complete"))
+        for f in files:
+            target = safepath.inside(holder / "new", f)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / f, target)
         moved = destination.exists() or destination.is_symlink()
         if moved:
             os.rename(destination, holder / "old")

@@ -201,12 +201,25 @@ Feature: Keep modules in a folder on package.cpath, without a project
     And the folder "mods" holds
       """
       helpers/init.luau
-      helpers/neoc.toml
       neoc-helpers.toml
       neoc-tools.toml
       tools/init.luau
-      tools/neoc.toml
       """
+
+  Scenario: A local module brings only its Luau files into a folder, and installing again puts back a changed one
+    Given a Luau module tools with the files init.luau, util.luau, .Complete/x.luau is in "../tools"
+    And the file "../tools/README.md" exists
+    And I ran "neoc module install file:../tools --into mods"
+    And someone edited "mods/tools/util.luau", replacing "util.luau" with "util.luau, edited by hand"
+    When I run "neoc module install file:../tools --into mods"
+    Then it succeeds
+    And the folder "mods" holds
+      """
+      neoc-tools.toml
+      tools/init.luau
+      tools/util.luau
+      """
+    And the file "mods/tools/util.luau" no longer says "edited by hand"
 
   Scenario: A file neoc did not put in the folder is never replaced by a module's folder
     Given github:acme/tools publishes
