@@ -156,7 +156,7 @@ def _redact(text: str, words: list[str]) -> str:
     module name such as simd_json@0.1.5 is not a secret and prints as typed."""
     for word in words:
         safe = specs.mask(word)
-        if safe != word:
+        if safe != word and not specs.carries_no_secret(word):
             text = text.replace(word, safe).replace(repr(word)[1:-1], repr(safe)[1:-1])
     return "\n".join(specs.scrub(line) for line in text.split("\n"))
 

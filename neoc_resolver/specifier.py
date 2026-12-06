@@ -181,6 +181,20 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
+_ADDRESS = re.compile(r"\s*(?:https?|github\+https?|gitlab\+https?)://([^/?#]*)", re.I)
+
+
+def _clearly_secret_free(text: str) -> bool:
+    """Whether ``text`` is an address whose "@" can only be part of its path: none in its host part, none after a
+    "#", no "?", and a port (if any) that is digits, so no password with a "/" in it hides behind a "host:"."""
+    found = _ADDRESS.match(text)
+    if not found or "?" in text or "@" in text.partition("#")[2]:
+        return False
+    authority = found.group(1)
+    _, colon, port = authority.rpartition(":")
+    return "@" not in authority and (not colon or port.isdigit())
+
+
 def is_valid(text: str) -> bool:
     """Whether ``text`` is a source neoc accepts; one that is never carries credentials or a query string."""
     try:
@@ -188,6 +202,11 @@ def is_valid(text: str) -> bool:
     except (SpecifierError, RequirementError):
         return False
     return True
+
+
+def carries_no_secret(text: str) -> bool:
+    """Whether ``text`` can be printed as it is: a source neoc accepts, or an address whose "@" is in its path."""
+    return is_valid(text) or _clearly_secret_free(text)
 
 
 def looks_like_source(word: str) -> bool:
@@ -209,7 +228,7 @@ def scrub(line: str) -> str:
     def masked(found: re.Match) -> str:
         word = found.group(0)
         core = word.strip(_EDGES)
-        if not core or not looks_like_source(core) or is_valid(core):
+        if not core or not looks_like_source(core) or carries_no_secret(core):
             return word  # a source neoc accepts carries no secret, and prints as it is
         at = word.index(core)
         return word[:at] + mask(core) + word[at + len(core):]
@@ -225,8 +244,8 @@ def parse(text: str) -> Specifier:
         return _parse(text)
     except (SpecifierError, RequirementError):  # a range after "#" is refused as a RequirementError
         safe = mask(text)
-        if safe == text:
-            raise
+        if safe == text or _clearly_secret_free(text):
+            raise  # nothing to hide: the refusal names what is really wrong, with the source as typed
     refusal: SpecifierError | RequirementError = SpecifierError(f"{safe!r} carries credentials or a query string", fix="remove them; neoc never stores or sends a secret in a source")
     try:
         _parse(safe)  # refuses it too: the mask keeps the "@" or "?" before what it hid

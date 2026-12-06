@@ -138,6 +138,15 @@ Feature: Say where a module comes from with a full source
     Then it succeeds
     And the output mentions "https://cdn.example.com/@neoc/tools/"
 
+  Scenario Outline: An https folder with an "@" in its path is refused for what is wrong with it, shown as typed
+    When I run "neoc add <source>"
+    Then it fails saying "<error>"
+
+    Examples:
+      | source                                   | error                                                       |
+      | https://cdn.example.com/@neoc/tools/#^2  | 'https://cdn.example.com/@neoc/tools/#^2': an https: folder is one fixed version |
+      | https://cdn.example.com/@neoc/missing/   | https://cdn.example.com/@neoc/missing/                      |
+
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
     Then it fails saying "unrecognized arguments: https://***@cdn.example.com/neoc/x/"
