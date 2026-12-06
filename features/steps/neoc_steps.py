@@ -256,6 +256,11 @@ def replaced_by_link(context, relative, target):
     path.symlink_to(target, target_is_directory=True)
 
 
+@given('the file "{relative}" was deleted')
+def file_deleted(context, relative):
+    _path(context, relative).unlink()
+
+
 @given('a native library "{file}" built for neoc {version} is in "{folder}"')
 def native_library(context, file, version, folder):
     path = _path(context, folder) / file

@@ -14,7 +14,9 @@ needs two cannot be installed into a folder, and the error says so and why.
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from . import lock as lockfile
@@ -22,6 +24,7 @@ from . import safepath
 from . import specifier as specs
 from .errors import FolderError
 from .index import library_ext
+from .network import sha256
 from .project import Context
 from .semver import Requirement
 from .solver import ROOT, Solver
@@ -74,7 +77,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         if len(names) != 1:
             raise FolderError(f"{spec.source_id(str(ctx.cwd))} has several modules: {', '.join(sorted(names))}", fix=f"add --module {sorted(names)[0]}")
         module = next(iter(names))
-    managed, unmanaged = read_folder(folder, folder_arg)
+    managed, _ = read_folder(folder, folder_arg)
     roots = {n: d["spec"] for n, d in managed.items() if d.get("requested")}
     source = spec.source_id(str(ctx.cwd))
     if module in managed and managed[module]["source"] != source:
@@ -107,12 +110,13 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
 
     lock = lockfile.from_resolution(resolution, ctx.host, roots, {})
     ext = library_ext(ctx.host.target)
+    owned = {f for d in managed.values() for f in d.get("files", [])}
     plan: dict[str, list[str]] = {}
     for key, p in lock.packages.items():
         files = [f"neoc-{p.name}.{ext}"] if p.kind == "native" else [p.name]
         plan[p.name] = files
         for f in files:
-            if f in unmanaged:
+            if f not in owned and ((folder / f).exists() or (folder / f).is_symlink()):
                 raise FolderError(f"{folder_arg}/{f} is already there and neoc did not install it", fix="move or delete it, then install again")
     store = Store(ctx.home)
     fetched: list[str] = []
@@ -129,15 +133,16 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         assert build is not None
         installed = store.install(p, build, network, ctx.host.target, fetched)
         previous = managed.get(p.name)
-        unchanged = previous is not None and previous.get("sha256") == build.sha256
+        same = previous is not None and previous.get("sha256") == build.sha256
+        unchanged = same and _intact(folder, p, build.sha256, plan[p.name][0])
         if not unchanged:
             if p.kind == "native":
                 assert installed.library is not None
-                shutil.copyfile(installed.library, folder / plan[p.name][0])
+                _place_file(installed.library, folder / plan[p.name][0])
             else:
-                target = folder / p.name
-                _delete(target)
-                shutil.copytree(installed.root, target, ignore=shutil.ignore_patterns(".complete"))
+                _place_tree(installed.root, folder / p.name)
+        for stale in sorted(set(previous.get("files", []) if previous else []) - set(plan[p.name])):
+            _delete(folder / stale)
         requested = p.name in roots
         spec_text = roots.get(p.name) or _spec_for(p)
         deps = {n: f"{lock.packages[k].source} {lock.packages[k].version}" for n, k in p.dependencies.items()}
@@ -150,7 +155,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         )
         if unchanged:
             continue
-        verb = "Updated" if previous is not None else "Installed"
+        verb = "Repaired" if same else "Updated" if previous is not None else "Installed"
         detail = f" (was {previous['version']})" if previous is not None and previous["version"] != p.version else ""
         ctx.say(f"{verb} {p.name} {p.version}{detail} → {folder_arg.rstrip('/')}/{plan[p.name][0]}")
     natives = sorted(p.name for p in lock.packages.values() if p.kind == "native")
@@ -164,6 +169,32 @@ def _spec_for(p: lockfile.LockedPackage) -> str:
     if p.version != "dev" and not p.source.startswith("https://"):
         return f"{p.source}#^{p.version}"
     return p.source
+
+
+def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str) -> bool:
+    """Whether what neoc put in the folder for ``p`` is all still there: a library unchanged, a Luau module's files."""
+    path = folder / entry
+    if p.kind == "native":
+        return path.is_file() and not path.is_symlink() and sha256(path.read_bytes()) == sha
+    return path.is_dir() and not path.is_symlink() and all((path / f).is_file() for f in p.luau_files)
+
+
+def _place_file(source: Path, destination: Path) -> None:
+    """Copy a library into the folder under a temporary name, then put it in place (replacing a link, not its target)."""
+    fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=".neoc-")
+    os.close(fd)
+    shutil.copyfile(source, temp)
+    os.replace(temp, destination)
+
+
+def _place_tree(source: Path, destination: Path) -> None:
+    """Copy a Luau module's folder in beside its old copy, swap them, then remove the old one."""
+    holder = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".neoc-"))
+    shutil.copytree(source, holder / "new", ignore=shutil.ignore_patterns(".complete"))
+    if destination.exists() or destination.is_symlink():
+        os.rename(destination, holder / "old")
+    os.rename(holder / "new", destination)
+    shutil.rmtree(holder)
 
 
 def _delete(path: Path) -> None:

@@ -65,7 +65,7 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | Builds chosen by platform and module ABI | `platforms.feature` |
 | Mirrors, and checksums on every download | `mirrors-and-integrity.feature` |
 | `file:` modules are live; a published module cannot depend on a path | `local-modules.feature` |
-| Folder installs: one version per name, never overwrite unmanaged files, sidecar files | `folders.feature` |
+| Folder installs: one version per name, never overwrite or replace a file neoc did not install (whatever its name), sidecar files; installing again repairs missing or changed files and removes ones the new version no longer has | `folders.feature` |
 | `compile` and `bundle` freeze the tree; they build beside the output and replace only an app neoc made, once the new one is complete | `shipping.feature` |
 | Names and paths from an index, `neoc.lock` or a folder note must stay inside where neoc writes them; a release that breaks this is skipped with a note, a file that breaks it is damaged; deleting never follows a link | `untrusted-input.feature` |
 
