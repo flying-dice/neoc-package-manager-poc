@@ -44,6 +44,8 @@ Feature: Say where a module comes from with a full source
       | file://../my-mod                                                      | 'file://' must be followed by an absolute path             | write file:../my-mod                  |
       | file:~/my-mod                                                         | '~' is not expanded                                        | use a path relative to the project    |
       | gitlab:platform/neoc/-/releases                                       | contains '/-/'                                             | gitlab:platform/neoc                  |
+      | https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | 'https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000': a #sha256= pin is for https: folders | remove the #sha256= part |
+      | https://gitlab.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | a #sha256= pin is for https: folders | remove the #sha256= part |
 
   Scenario Outline: A source that is malformed is refused
     When I run "neoc add '<source>'"

@@ -218,12 +218,14 @@ def _parse_https(raw: str, host: str, path: str, fragment: str, has_fragment: bo
     segments = [s for s in path.split("/") if s != ""]
     if any(s in (".", "..") for s in segments):
         raise SpecifierError(f"{raw!r} contains '.' or '..' in its path")
-    # a forge project's own page is that forge, not a folder
-    if host == "github.com" and len(segments) == 2:
-        spec = parse(f"github:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment and not fragment.startswith("sha256=") else ""))
-        return Specifier(**{**spec.__dict__, "raw": raw})
-    if host == "gitlab.com" and len(segments) >= 2 and "-" not in segments:
-        spec = parse(f"gitlab:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment and not fragment.startswith("sha256=") else ""))
+    # a forge project's own page is that forge, not a folder; its '#' part is a range, and a #sha256= pin is refused
+    forge = "github" if host == "github.com" and len(segments) == 2 else (
+        "gitlab" if host == "gitlab.com" and len(segments) >= 2 and "-" not in segments else None
+    )
+    if forge is not None:
+        if has_fragment:
+            _requirement_fragment(fragment.strip(), raw)
+        spec = parse(f"{forge}:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment else ""))
         return Specifier(**{**spec.__dict__, "raw": raw})
     if not segments:
         raise SpecifierError(f"{raw!r} points at a site's root; point at the folder that holds the module's release files")
