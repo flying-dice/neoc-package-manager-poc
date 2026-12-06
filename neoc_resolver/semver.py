@@ -16,18 +16,30 @@ from functools import total_ordering
 
 from .errors import RequirementError, VersionError
 
-_NUM = r"(?:0|[1-9]\d*)"
+_NUM = r"(?:0|[1-9][0-9]*)"
 _IDENT = r"[0-9A-Za-z-]+"
 _VERSION_RE = re.compile(
     rf"^(?P<major>{_NUM})\.(?P<minor>{_NUM})\.(?P<patch>{_NUM})"
     rf"(?:-(?P<pre>{_IDENT}(?:\.{_IDENT})*))?"
-    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?$"
+    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?"
 )
+_U64 = 2**64 - 1  # Rust's semver keeps each number in a u64 and refuses a larger one
 
 
-def _pre_key(ident: str) -> tuple[int, int | str]:
-    # SemVer 11.4: numeric identifiers sort numerically and before alphanumeric ones
-    return (0, int(ident)) if ident.isdigit() else (1, ident)
+def _too_large(parts: list[str]) -> str | None:
+    """The first number in ``parts`` that does not fit in a u64, if any (checked by length before any int())."""
+    return next((n for n in parts if len(n) > 20 or int(n) > _U64), None)
+
+
+def _short(text: str) -> str:
+    """``text`` cut to a length an error can show."""
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
+def _pre_key(ident: str) -> tuple:
+    # SemVer 11.4: numeric identifiers sort numerically (by length, then digits, so any size works) and before
+    # alphanumeric ones
+    return (0, len(ident), ident) if ident.isascii() and ident.isdigit() else (1, ident)
 
 
 @total_ordering
@@ -41,15 +53,18 @@ class Version:
 
     @classmethod
     def parse(cls, text: str) -> "Version":
-        stripped = text.strip()
-        if stripped[:1] in ("v", "V") and _VERSION_RE.match(stripped[1:]):
+        stripped = text
+        if stripped[:1] in ("v", "V") and _VERSION_RE.fullmatch(stripped[1:]):
             raise VersionError(f"version {text!r} has a 'v' prefix", fix=f"write {stripped[1:]!r}")
-        match = _VERSION_RE.match(stripped)
+        match = _VERSION_RE.fullmatch(stripped)
         if not match:
             raise VersionError(
                 f"{text!r} is not a version: expected MAJOR.MINOR.PATCH (such as 1.4.2), "
                 "optionally with -prerelease and +build, and no leading zeros"
             )
+        large = _too_large([match["major"], match["minor"], match["patch"]])
+        if large is not None:
+            raise VersionError(f"{_short(text)!r}: {_short(large)} is larger than a version number can be")
         pre = tuple(match["pre"].split(".")) if match["pre"] else ()
         for ident in pre:
             if ident.isdigit() and len(ident) > 1 and ident.startswith("0"):
@@ -108,12 +123,12 @@ def compat_label(key: tuple) -> str:
 # --- requirements -------------------------------------------------------------------------------------------------
 
 _COMPARATOR_RE = re.compile(
-    rf"^(?P<op>\^|~|=|>=|<=|>|<)?\s*"
+    rf"(?P<op>\^|~|=|>=|<=|>|<)?"
     rf"(?P<major>{_NUM}|\*|x|X)"
     rf"(?:\.(?P<minor>{_NUM}|\*|x|X)"
     rf"(?:\.(?P<patch>{_NUM}|\*|x|X)"
     rf"(?:-(?P<pre>{_IDENT}(?:\.{_IDENT})*))?"
-    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?)?)?$"
+    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?)?)?"
 )
 
 
@@ -207,13 +222,18 @@ def _is_wild(part: str | None) -> bool:
 
 
 def _parse_comparator(text: str, whole: str) -> Comparator:
-    match = _COMPARATOR_RE.match(text)
+    match = _COMPARATOR_RE.fullmatch(text)
+    if match and _is_wild(match["major"]):
+        raise RequirementError(f"{whole!r}: {text!r} is not a version comparator", fix="'*' alone means any version; it takes no operator and no other comparator")
     if not match:
-        if re.match(r"^(\^|~|=|>=|<=|>|<)?\d+(\.\d+)?-", text):
+        if re.match(r"^(\^|~|=|>=|<=|>|<)?[0-9]+(\.[0-9]+)?-", text):
             raise RequirementError(f"{whole!r}: a prerelease needs a full version, as in 1.2.3-beta.1")
         raise RequirementError(f"{whole!r}: {text!r} is not a version comparator")
     op = match["op"] or "^"
     raw = [match["major"], match["minor"], match["patch"]]
+    large = _too_large([r for r in raw if r is not None and not _is_wild(r)])
+    if large is not None:
+        raise RequirementError(f"{_short(whole)!r}: {_short(large)} is larger than a version number can be")
     pre = tuple(match["pre"].split(".")) if match["pre"] else ()
     # a wildcard ends the version: 1.*.3 is meaningless
     parts: list[int] = []
@@ -229,14 +249,20 @@ def _parse_comparator(text: str, whole: str) -> Comparator:
         parts.append(int(part))
     if wild_seen and match["op"] not in (None, "="):
         raise RequirementError(f"{whole!r}: {text!r} combines {op!r} with a wildcard", fix="use 1.* or ^1 instead")
+    if wild_seen and (match["pre"] or match["build"]):
+        raise RequirementError(f"{whole!r}: {text!r} has a prerelease or build after a wildcard")
     if wild_seen:
-        op = "="  # 1.* means =1, 1.2.* means =1.2, * means anything
+        op = "="  # 1.* means =1, 1.2.* means =1.2
     for ident in pre:
         if ident.isdigit() and len(ident) > 1 and ident.startswith("0"):
             raise RequirementError(f"{whole!r}: the prerelease part {ident!r} has a leading zero")
-    if not parts:  # *
-        return Comparator(text, "*")
     return Comparator(text, op, parts[0], *(parts[1:] + [None, None])[:2], pre=pre)
+
+
+def _tighten(piece: str) -> str:
+    """``piece`` with the spaces after its operator removed (the operator is read greedily, as Rust reads it)."""
+    op = next((o for o in (">=", "<=", "=", ">", "<", "~", "^") if piece.startswith(o)), "")
+    return op + piece[len(op):].lstrip(" ")
 
 
 @dataclass(frozen=True)
@@ -248,19 +274,27 @@ class Requirement:
 
     @classmethod
     def parse(cls, text: str) -> "Requirement":
-        whole = text.strip()
+        whole = text.strip(" ")
+        if whole in ("*", "x", "X"):
+            return cls((Comparator(whole, "*"),), whole)
         if "||" in whole:
             raise RequirementError(f"{whole!r}: '||' (npm syntax) is not supported", fix="use one range, such as ^1.2")
-        if re.search(r"\d\s+-\s+\d", whole):
+        if re.search(r"[0-9]\s+-\s+[0-9]", whole):
             raise RequirementError(f"{whole!r}: hyphen ranges (npm syntax) are not supported", fix="write >=1.2, <1.5")
         if re.match(r"^[\^~=<>]*\s*[vV]\d", whole):
             spelled = re.sub(r"[vV](?=\d)", "", whole, count=1)
             raise RequirementError(f"{whole!r} has a 'v' prefix", fix=f"write {spelled!r}")
-        pieces = [p.strip() for p in whole.split(",")]
+        pieces = [p.strip(" ") for p in whole.split(",")]
         if any(not p for p in pieces):
             raise RequirementError(f"{whole!r} has an empty comparator between commas")
-        # a space may follow an operator (">= 1.2"), and nowhere else: "1 2" is not 12
-        tight = [re.sub(r"^(\^|~|=|>=|<=|>|<)\s+", r"\1", p) for p in pieces]
+        if len(pieces) > 32:
+            raise RequirementError(f"{whole!r} has more than 32 comparators")
+        # as in Rust's semver, a space may stand around a comparator and after its operator, and nowhere else:
+        # "1 2" is not 12, and "> = 1" is not ">= 1"
+        split = next((p for p in pieces if re.match(r"[\^~=<>]+ +[\^~=<>]", p)), None)
+        if split is not None:
+            raise RequirementError(f"{whole!r}: {split!r} is not a version comparator", fix="write an operator without spaces inside it, such as >=1.2")
+        tight = [_tighten(p) for p in pieces]
         comparators = tuple(_parse_comparator(p, whole) for p in tight)
         return cls(comparators, ", ".join(tight))
 
