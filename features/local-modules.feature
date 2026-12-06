@@ -157,4 +157,5 @@ Feature: Work on a module locally and use it live
     And I ran "neoc add file:../tools"
     When I run "neoc install --locked"
     Then it succeeds
+    And neoc.lock lists the files init.luau for tools
 

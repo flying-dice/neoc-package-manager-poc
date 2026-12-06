@@ -581,6 +581,12 @@ def app_lock_path(context, relative, name):
     assert re.fullmatch(r"lib/[0-9a-f]{64}", package.get("path", "")), f"{name}'s path is {package.get('path')!r}"
 
 
+@then("neoc.lock lists the files {files} for {name}")
+def lock_files(context, files, name):
+    package = next(p for p in _lock(context)["package"] if p["name"] == name)
+    assert package.get("luau_files") == _split(files), f"{name} lists {package.get('luau_files')}"
+
+
 @then("neoc.lock has builds of {name} for {targets}")
 def lock_builds(context, name, targets):
     package = next(p for p in _lock(context)["package"] if p["name"] == name)
