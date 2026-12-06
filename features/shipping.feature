@@ -113,3 +113,36 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
       neoc-app.toml
       neoc.lock
       """
+
+  Scenario Outline: Shipping into a folder that is not an app is refused, and its files are kept
+    Given the file "dist/notes.txt" exists
+    When I run "<command>"
+    Then it fails saying "dist is not empty and is not a neoc app"
+    And the fix is "choose another --out, or empty it first"
+    And the file "dist/notes.txt" is still there
+
+    Examples:
+      | command                                                |
+      | neoc compile --target aarch64-apple-darwin --out dist  |
+      | neoc bundle --out dist                                 |
+
+  Scenario: Shipping over a file is refused
+    Given the file "dist" exists
+    When I run "neoc bundle --out dist"
+    Then it fails saying "dist is not empty and is not a neoc app"
+    And the file "dist" is still there
+
+  Scenario Outline: A rebuild that fails keeps the app that was there
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    And the store is empty
+    And github:flying-dice/neoc-vnd-simd-json cannot be reached
+    When I run "<command>"
+    Then it fails saying "cannot reach github.com to read github:flying-dice/neoc-vnd-simd-json"
+    And "dist/app/neoc-app.toml" says target = "aarch64-apple-darwin"
+    And the folder "dist" has nothing in it but app
+
+    Examples:
+      | command                                                         |
+      | neoc compile --target x86_64-unknown-linux-gnu --out dist/app   |
+      | neoc bundle --out dist/app --vendor                             |
+

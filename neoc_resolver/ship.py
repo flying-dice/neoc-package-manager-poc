@@ -12,7 +12,11 @@ always copied in as it is at that moment, because its path means nothing on anot
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import lock as lockfile
@@ -50,6 +54,36 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
     return f"lib/{build.sha256}"
 
 
+def _staging(out: Path, out_arg: str) -> Path:
+    """A new, empty folder beside ``out`` to build the app in. ``out`` must be absent, empty, or an app neoc made."""
+    if out.is_symlink() or (out.exists() and not out.is_dir()) or (out.is_dir() and any(out.iterdir()) and not (out / APP_FILE).is_file()):
+        raise ShipError(f"{out_arg} is not empty and is not a neoc app", fix="choose another --out, or empty it first")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.building-"))
+
+
+def _publish(staging: Path, out: Path) -> None:
+    """Put the finished app in place of ``out``; the app that was there is removed only once the new one is in place."""
+    if out.exists():
+        holder = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.old-"))
+        os.rename(out, holder / out.name)
+        os.rename(staging, out)
+        shutil.rmtree(holder)
+    else:
+        os.rename(staging, out)
+
+
+@contextmanager
+def _building(out: Path, out_arg: str) -> Iterator[Path]:
+    staging = _staging(out, out_arg)
+    try:
+        yield staging
+    except BaseException:
+        shutil.rmtree(staging)
+        raise
+    _publish(staging, out)
+
+
 def compile_app(ctx: Context, target: str, out_arg: str) -> None:
     manifest = _require_manifest(ctx)
     lock = sync(ctx, manifest)
@@ -60,22 +94,20 @@ def compile_app(ctx: Context, target: str, out_arg: str) -> None:
             missing.append(f"  {p.label} ({p.source}) has builds for: {', '.join(sorted(b.target for b in p.builds)) or 'none'}")
     if missing:
         raise ShipError(f"cannot compile for {target}:\n" + "\n".join(missing), fix=f"choose a target every module is built for, or ask their authors to build for {target}")
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
-    for key, p in lock.packages.items():
-        build = p.build_for_target(target)
-        assert build is not None
-        if p.is_local:
-            ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
-        where = _copy_build(ctx, manifest, p, build, target, out)
-        frozen.packages[key] = lockfile.LockedPackage(
-            p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, where, p.luau_files, p.dependencies,
-            [lockfile.LockedBuild(build.target, build.abi, build.file, build.sha256, "")],
-        )
-    lockfile.write(out, frozen)
-    (out / APP_FILE).write_text(table("", {"kind": "compiled", "target": target, "allow": manifest.allow}) + "\n")
+    with _building(out, out_arg) as staging:
+        frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
+        for key, p in lock.packages.items():
+            build = p.build_for_target(target)
+            assert build is not None
+            if p.is_local:
+                ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
+            where = _copy_build(ctx, manifest, p, build, target, staging)
+            frozen.packages[key] = lockfile.LockedPackage(
+                p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, where, p.luau_files, p.dependencies,
+                [lockfile.LockedBuild(build.target, build.abi, build.file, build.sha256, "")],
+            )
+        lockfile.write(staging, frozen)
+        (staging / APP_FILE).write_text(table("", {"kind": "compiled", "target": target, "allow": manifest.allow}) + "\n")
     ctx.say(f"Compiled for {target} into {out_arg} ({len(lock.packages)} module(s) inside)")
 
 
@@ -83,23 +115,21 @@ def bundle_app(ctx: Context, out_arg: str, vendor: bool) -> None:
     manifest = _require_manifest(ctx)
     lock = sync(ctx, manifest)
     out = (ctx.cwd / out_arg)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
-    for key, p in lock.packages.items():
-        path = ""
-        if p.is_local or vendor:
-            for build in p.builds:
-                path = _copy_build(ctx, manifest, p, build, build.target if build.target != "any" else ctx.host.target, out)
-            if p.is_local:
-                ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
-        frozen.packages[key] = lockfile.LockedPackage(
-            p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, path if p.is_local else "",
-            p.luau_files, p.dependencies, list(p.builds),
-        )
-    lockfile.write(out, frozen)
-    (out / APP_FILE).write_text(table("", {"kind": "bundle", "vendored": vendor, "allow": manifest.allow}) + "\n")
+    with _building(out, out_arg) as staging:
+        frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
+        for key, p in lock.packages.items():
+            path = ""
+            if p.is_local or vendor:
+                for build in p.builds:
+                    path = _copy_build(ctx, manifest, p, build, build.target if build.target != "any" else ctx.host.target, staging)
+                if p.is_local:
+                    ctx.say(f"note: {p.name} is copied in from {p.path} as it is now")
+            frozen.packages[key] = lockfile.LockedPackage(
+                p.key, p.name, p.version, p.source, p.kind, p.tag, p.commit, p.index_sha256, path if p.is_local else "",
+                p.luau_files, p.dependencies, list(p.builds),
+            )
+        lockfile.write(staging, frozen)
+        (staging / APP_FILE).write_text(table("", {"kind": "bundle", "vendored": vendor, "allow": manifest.allow}) + "\n")
     ctx.say(f"Bundled into {out_arg}" + (" with every platform's files" if vendor else "; each machine fetches its own platform's files"))
 
 

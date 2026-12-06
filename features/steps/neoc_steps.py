@@ -576,6 +576,12 @@ def no_file(context, relative):
     assert not _path(context, relative).exists(), f"{relative} exists" + _show(_result(context))
 
 
+@then('the folder "{relative}" has nothing in it but {names}')
+def folder_only(context, relative, names):
+    have = sorted(p.name for p in _path(context, relative).iterdir())
+    assert have == sorted(_split(names)), f"{relative} has {have}" + _show(_result(context))
+
+
 @then('"{relative}" says {key} = "{value}"')
 def toml_file_says(context, relative, key, value):
     data = tomllib.loads(_path(context, relative).read_text())
