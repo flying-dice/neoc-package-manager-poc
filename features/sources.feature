@@ -93,6 +93,41 @@ Feature: Say where a module comes from with a full source
       | neoc why     |
       | neoc require |
 
+  Scenario Outline: A source in any form, anywhere on the command line, is never printed with its credentials
+    Given neoc.toml holds main = "x.luau"
+    When I run "<command>"
+    Then it fails saying "<shown>"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | command                                                                   | shown                                 |
+      | neoc why me:Secret-Marker-7@cdn.example.com/neoc/x/                       | ***@cdn.example.com/neoc/x/ is not in |
+      | neoc remove Secret-Marker-7:x@cdn.example.com                             | ***@cdn.example.com is not a dependency |
+      | neoc why cdn.example.com/neoc/x?token=Secret-Marker-7                     | cdn.example.com/neoc/x?*** is not in  |
+      | neoc require foo --from=https://me:Secret-Marker-7@cdn.example.com/neoc/x/ | https://***@cdn.example.com/neoc/x/  |
+      | neoc require foo --fr=https://me:Secret-Marker-7@cdn.example.com/neoc/x/  | https://***@cdn.example.com/neoc/x/   |
+      | neoc require foo --app=https://me:Secret-Marker-7@cdn.example.com/neoc/x/ | https://***@cdn.example.com/neoc/x/   |
+
+  Scenario: A dependency named by a source in neoc.toml is refused without printing its credentials
+    Given neoc.toml contains
+      """
+      [dependencies]
+      "https://me:Secret-Marker-7@cdn.example.com/neoc/x/" = "foo"
+      """
+    When I run "neoc install"
+    Then it fails saying "'https://***@cdn.example.com/neoc/x/' cannot be a dependency's name"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+  Scenario: A neoc.lock edited to hold a source with credentials is refused without printing them
+    Given github:acme/tools publishes
+      | tag    | module | kind |
+      | v1.0.0 | tools  | luau |
+    And I ran "neoc add github:acme/tools"
+    And someone edited "neoc.lock", replacing "github:acme/tools" with "https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    When I run "neoc list"
+    Then it fails saying "neoc.lock is damaged"
+    And nothing neoc printed shows "Secret-Marker-7"
+
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
     Then it fails saying "unrecognized arguments: https://***@cdn.example.com/neoc/x/"

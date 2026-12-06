@@ -182,9 +182,30 @@ def mask(text: str) -> str:
 
 
 def looks_like_source(word: str) -> bool:
-    """Whether a command-line word may be a source carrying a secret, typed where a module name belongs: it starts
-    like a remote source, or has a ":" before an "@". A module name such as simd_json@0.1.5 does not."""
-    return bool(_KNOWN_PREFIX.match(word)) or ":" in word.partition("@")[0] and "@" in word
+    """Whether a word may be a source carrying a secret: it starts like a remote source, has a ":" before an "@",
+    or has a query string ("?" then "="). A module name such as simd_json@0.1.5 does not."""
+    if word.lower().startswith("file:"):
+        return False
+    return bool(_KNOWN_PREFIX.match(word)) or (":" in word.partition("@")[0] and "@" in word) or "=" in word.partition("?")[2]
+
+
+_WORD = re.compile(r"[^\s,()\[\]{}<>]+")
+_EDGES = "'\"`:;.!"
+
+
+def scrub(line: str) -> str:
+    """``line`` with every word in it that may be a source carrying a secret masked: the last guard before anything
+    neoc prints, whatever the message was built from (a neoc.lock, a dependency's name, an option's value)."""
+
+    def masked(found: re.Match) -> str:
+        word = found.group(0)
+        core = word.strip(_EDGES)
+        if not core or not looks_like_source(core):
+            return word
+        at = word.index(core)
+        return word[:at] + mask(core) + word[at + len(core):]
+
+    return _WORD.sub(masked, line)
 
 
 def parse(text: str) -> Specifier:

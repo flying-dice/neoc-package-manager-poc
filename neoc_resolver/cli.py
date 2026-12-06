@@ -22,7 +22,7 @@ from .solver import ROOT
 
 
 def _ask_stdin(prompt: str) -> str | None:
-    sys.stdout.write(prompt)
+    sys.stdout.write(specs.scrub(prompt))
     sys.stdout.flush()
     line = sys.stdin.readline()
     if line == "":
@@ -158,7 +158,7 @@ def _redact(text: str, words: list[str]) -> str:
         safe = specs.mask(word)
         if safe != word:
             text = text.replace(word, safe).replace(repr(word)[1:-1], repr(safe)[1:-1])
-    return text
+    return "\n".join(specs.scrub(line) for line in text.split("\n"))
 
 
 def _require(ctx: project.Context, args) -> None:

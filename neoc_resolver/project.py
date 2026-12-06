@@ -38,6 +38,7 @@ class Context:
     echo: bool = False
 
     def say(self, line: str = "") -> None:
+        line = specs.scrub(line)  # nothing printed carries a source's secret, whatever it came from
         self.out.append(line)
         if self.echo:
             print(line, flush=True)  # as it happens, so a question comes after what it is about
