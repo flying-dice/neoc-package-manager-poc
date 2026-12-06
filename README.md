@@ -19,6 +19,9 @@ pip install behave coverage    # behave 1.3.3, coverage 7; Python 3.11+
 PYTHON=python3.11 ./spec.sh   # under another interpreter
 ```
 
+CI (`.github/workflows/spec.yml`) runs `./spec.sh` on every push and pull request under Python 3.11 and 3.13, and
+fails on any failed or undefined step or below 100% line coverage.
+
 The neoc under test is handed in as `SPEC_NEOC`, the command that runs it. `spec.sh` sets it to the reference
 implementation under coverage. To run the spec without coverage: `SPEC_NEOC="python3 -m neoc_resolver" behave`.
 
