@@ -15,13 +15,14 @@ and the name your code requires. Keys neoc does not know are kept as they are.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import tomlkit
+from tomlkit.items import Table
+
 from . import specifier as specs
 from .errors import SpecifierError
-from .tomlout import value
 
 try:
     import tomllib
@@ -92,79 +93,64 @@ def load(path: Path) -> Manifest:
 
 
 # --- editing in place ---------------------------------------------------------------------------------------------
-
-_HEADER = re.compile(r"^\s*\[")
-
-
-def _section(lines: list[str], name: str) -> tuple[int, int] | None:
-    header = re.compile(rf"^\s*\[\s*{re.escape(name)}\s*\]\s*(#.*)?$")
-    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
-    if start is None:
-        return None
-    end = next((i for i in range(start + 1, len(lines)) if _HEADER.match(lines[i])), len(lines))
-    return start, end
+#
+# Edits go through tomlkit, which keeps the file's comments, order and spelling (as toml_edit does in the Rust port).
+# Every edit is parsed again before it is kept, and must say exactly what was meant.
 
 
-def _trim(lines: list[str]) -> None:
-    while lines and not lines[-1].strip():
-        lines.pop()
+def _document(manifest: Manifest) -> tomlkit.TOMLDocument:
+    return tomlkit.parse(manifest.text)
+
+
+def _keep(manifest: Manifest, document: tomlkit.TOMLDocument, dependencies: dict[str, str], allow: list[str]) -> None:
+    text = tomlkit.dumps(document)
+    data = tomllib.loads(text)
+    assert data.get("dependencies", {}) == dependencies and data.get("allow", []) == allow, text
+    manifest.text = text
+    manifest.dependencies = dict(dependencies)
+    manifest.allow = list(allow)
 
 
 def set_dependency(manifest: Manifest, name: str, source: str) -> None:
-    lines = manifest.text.splitlines()
-    entry = f"{name} = {value(source)}"
-    found = _section(lines, "dependencies")
-    if found is None:
-        if re.search(r"^\s*dependencies\s*=", manifest.text, re.M):
-            raise SpecifierError(f"{manifest.path}: neoc can only edit dependencies written as a [dependencies] table")
-        _trim(lines)
-        lines += ([""] if lines else []) + ["[dependencies]", entry]
-    else:
-        start, end = found
-        key = re.compile(rf"^\s*{re.escape(name)}\s*=")
-        at = next((i for i in range(start + 1, end) if key.match(lines[i])), None)
-        if at is not None:
-            lines[at] = entry
-        else:
-            last = max((i for i in range(start, end) if lines[i].strip()), default=start)
-            lines.insert(last + 1, entry)
-    manifest.text = "\n".join(lines) + "\n"
-    manifest.dependencies[name] = source
+    document = _document(manifest)
+    table = document.get("dependencies")
+    if table is None:
+        table = tomlkit.table()
+        document.add("dependencies", table)
+    elif not isinstance(table, Table):
+        raise SpecifierError(f"{manifest.path}: neoc can only edit dependencies written as a [dependencies] table")
+    table[name] = source
+    _keep(manifest, document, {**manifest.dependencies, name: source}, manifest.allow)
 
 
 def remove_dependency(manifest: Manifest, name: str) -> None:
-    lines = manifest.text.splitlines()
-    found = _section(lines, "dependencies")
-    if found:
-        start, end = found
-        key = re.compile(rf"^\s*{re.escape(name)}\s*=")
-        lines = [line for i, line in enumerate(lines) if not (start < i < end and key.match(line))]
-        found = _section(lines, "dependencies")
-        if found and not any(lines[i].strip() for i in range(found[0] + 1, found[1])):
-            del lines[found[0] : found[1]]  # an empty [dependencies] table goes with its last entry
-            _trim(lines)
-    manifest.text = "\n".join(lines) + "\n" if lines else ""
-    manifest.dependencies.pop(name, None)
+    document = _document(manifest)
+    table = document["dependencies"]
+    del table[name]
+    if not table:
+        del document["dependencies"]  # an empty [dependencies] table goes with its last entry
+    _keep(manifest, document, {k: v for k, v in manifest.dependencies.items() if k != name}, manifest.allow)
 
 
 def set_allow(manifest: Manifest, names: list[str]) -> None:
-    lines = manifest.text.splitlines()
-    first_header = next((i for i, line in enumerate(lines) if _HEADER.match(line)), len(lines))
-    start = next((i for i in range(first_header) if re.match(r"^\s*allow\s*=", lines[i])), None)
-    entry = f"allow = {value(names)}"
-    if start is not None:
-        end = start
-        depth = lines[start].count("[") - lines[start].count("]")
-        while depth > 0 and end + 1 < len(lines):
-            end += 1
-            depth += lines[end].count("[") - lines[end].count("]")
-        lines[start : end + 1] = [entry]
+    document = _document(manifest)
+    if "allow" in document:
+        document["allow"] = names
     else:
-        insert = first_header
-        while insert > 0 and not lines[insert - 1].strip():
-            insert -= 1
-        lines.insert(insert, entry)
-        if insert < len(lines) - 1 and lines[insert + 1].strip():
-            lines.insert(insert + 1, "")
-    manifest.text = "\n".join(lines) + "\n"
-    manifest.allow = list(names)
+        _insert_before_tables(document, "allow", names)
+    _keep(manifest, document, manifest.dependencies, names)
+
+
+def _insert_before_tables(document: tomlkit.TOMLDocument, key: str, item: object) -> None:
+    """Put a top-level key after the other top-level keys, before the first table, as a person would write it."""
+    keys = [k for k, v in document.items() if not isinstance(v, Table)]
+    if keys:
+        document.add(key, item)
+        return
+    tables = list(document.items())
+    for k, _ in tables:
+        document.remove(k)
+    document.add(key, item)
+    for k, v in tables:
+        document.add(tomlkit.nl())
+        document.add(k, v)

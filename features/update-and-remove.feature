@@ -105,6 +105,22 @@ Feature: Update, remove and inspect a project's modules
     And neoc.lock has simd_json 0.1.3 from github:flying-dice/neoc-vnd-simd-json
     And neoc.lock records the permission for simd_json as github:flying-dice/neoc-vnd-simd-json
 
+  Scenario: Removing a module whose name is written in quotes removes its entry
+    Given neoc.toml contains
+      """
+      [dependencies]
+      "jobs" = "github:acme/jobs#^1"
+      http_client = "github:acme/http-client#^2"
+      """
+    And I ran "neoc install"
+    When I run "neoc remove jobs"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      http_client = "github:acme/http-client#^2"
+      """
+
   Scenario: Removing a module that only something else brought in points at that module
     Given I ran "neoc add github:acme/http-client --yes"
     When I run "neoc remove simd_json"

@@ -3,7 +3,7 @@
 How neoc finds, installs and loads modules: full-URI sources, a lockfile, a shared store, and `require` that works
 exactly like Lua's `package.path` / `package.cpath`, with the project's dependency tree searched first.
 
-- **[`features/`](features) is the specification.** 320 scenarios in 15 files, one per need. Where this README and a
+- **[`features/`](features) is the specification.** 323 scenarios in 15 files, one per need. Where this README and a
   feature disagree, the feature is right, because it runs.
 - [`neoc_resolver/`](neoc_resolver) is a Python reference implementation. It exists to make the spec executable
   and to find the edge cases. It is not meant to ship.
@@ -13,7 +13,7 @@ exactly like Lua's `package.path` / `package.cpath`, with the project's dependen
 ## Run the spec
 
 ```sh
-pip install behave coverage    # behave 1.3.3, coverage 7; Python 3.11+
+pip install behave coverage tomlkit   # behave 1.3.3, coverage 7, tomlkit 0.15; Python 3.11+
 ./spec.sh                      # every scenario, then line coverage through the features (100%)
 ./spec.sh features/require.feature
 PYTHON=python3.11 ./spec.sh   # under another interpreter
