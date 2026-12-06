@@ -60,6 +60,9 @@ Feature: Say where a module comes from with a full source
       | gitlab:acme                           | expected group/project after gitlab:                              |
       | https://cdn.example.com/              | points at a site's root                                           |
       | https://cdn.example.com/neoc/?v=1     | has a query string                                                |
+      | https://cdn.example.com:http/neoc/x/  | has a port that is not a number from 0 to 65535                   |
+      | https://cdn.example.com:99999/neoc/x/ | has a port that is not a number from 0 to 65535                   |
+      | github+https://github.com:x/acme/x    | has a port that is not a number from 0 to 65535                   |
       | https://cdn.example.com/a/../b/       | contains '.' or '..' in its path                                  |
       | file://fileserver/share/my-mod        | file:// names host 'fileserver'; only local paths are supported   |
       | file:mods\\my-mod                     | uses backslashes                                                  |
@@ -90,6 +93,7 @@ Feature: Say where a module comes from with a full source
       | https://github.com/flying-dice/neoc-vnd-simd-json          |
       | https://github.com/flying-dice/neoc-vnd-simd-json.git/     |
       | github+https://github.com/flying-dice/neoc-vnd-simd-json   |
+      | github+https://github.com:443/flying-dice/neoc-vnd-simd-json |
       | github:flying-dice/neoc-vnd-simd-json/                     |
 
   Scenario: A GitLab project in nested groups
@@ -123,6 +127,23 @@ Feature: Say where a module comes from with a full source
       [dependencies]
       fast_hash = "github+https://github.example.com/acme/fast-hash#^1.2.4"
       """
+
+  Scenario Outline: A forge on another port is another server, never the public one
+    Given <source> publishes
+      | tag    | module    | kind |
+      | v1.2.4 | fast_hash | luau |
+    When I run "neoc add <source>"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      fast_hash = "<source>#^1.2.4"
+      """
+
+    Examples:
+      | source                                                |
+      | github+https://github.com:8443/acme/fast-hash          |
+      | gitlab+https://gitlab.com:8443/platform/neoc/fast-hash |
 
   Scenario: An https folder is one fixed version, with no range to write
     Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds

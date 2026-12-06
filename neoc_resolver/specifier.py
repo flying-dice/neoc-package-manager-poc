@@ -194,7 +194,10 @@ def parse(text: str) -> Specifier:
     if parts.query:
         raise SpecifierError(f"{raw!r} has a query string ('?…'), which a source cannot carry")
     host = (parts.hostname or "").lower()
-    port = parts.port if parts.port not in (None, 443) else None
+    try:
+        port = parts.port if parts.port not in (None, 443) else None
+    except ValueError:
+        raise SpecifierError(f"{raw!r} has a port that is not a number from 0 to 65535") from None
     hostport = f"{host}:{port}" if port else host
     if not host or not _HOST.match(hostport):
         raise SpecifierError(f"{raw!r} has no valid host")
@@ -203,8 +206,8 @@ def parse(text: str) -> Specifier:
     has_fragment = "#" in url_text
 
     if forge:
-        if host == FORGE_HOSTS[forge]:
-            # github+https://github.com/o/r is just github:o/r
+        if hostport == FORGE_HOSTS[forge]:
+            # github+https://github.com/o/r is just github:o/r; on another port it is another server
             spec = parse(f"{forge}:{path.lstrip('/')}" + (f"#{fragment}" if has_fragment else ""))
             return Specifier(**{**spec.__dict__, "raw": raw})
         segments = _forge_path(forge, hostport, path.lstrip("/"), raw)
