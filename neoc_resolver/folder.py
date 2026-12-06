@@ -22,11 +22,11 @@ from pathlib import Path
 from . import lock as lockfile
 from . import safepath
 from . import specifier as specs
-from .errors import FolderError
+from .errors import FolderError, VersionError
 from .index import library_ext
 from .network import sha256
 from .project import Context
-from .semver import Requirement
+from .semver import Requirement, Version
 from .solver import ROOT, Solver
 from .store import Store
 from .tomlout import table
@@ -49,13 +49,7 @@ def read_folder(folder: Path, label: str) -> tuple[dict[str, dict], list[str]]:
     if not folder.is_dir():
         return managed, []
     for side in sorted(folder.glob("neoc-*.toml")):
-        data = tomllib.loads(side.read_text())
-        outside = next((f for f in data.get("files", []) if not safepath.is_entry_name(f)), None)
-        checks = [
-            (not safepath.is_module_name(data["name"]), f"it names the module {data['name']!r}, which is not a module name"),
-            (outside is not None, f"it lists {outside!r}, which is not a file in the folder"),
-        ]
-        problem = next((message for failed, message in checks if failed), None)
+        data, problem = _read_note(side)
         if problem:
             raise FolderError(f"{label.rstrip('/')}/{side.name} is damaged: {problem}", fix=f"delete {side.name} and the files it installed, then install again")
         managed[data["name"]] = data
@@ -65,6 +59,39 @@ def read_folder(folder: Path, label: str) -> tuple[dict[str, dict], list[str]]:
         if p.name not in owned and (p.is_dir() or p.suffix in (".so", ".dylib", ".dll", ".luau", ".lua"))
     )
     return managed, unmanaged
+
+
+def _read_note(side: Path) -> tuple[dict, str | None]:
+    """A folder note's fields, and what is wrong with it if it is not what neoc wrote."""
+    try:
+        data = tomllib.loads(side.read_text())
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        return {}, f"it is not valid TOML ({error})"
+    files = data.get("files")
+    outside = next((f for f in files if not safepath.is_entry_name(f)), None) if isinstance(files, list) else None
+    deps = data.get("dependencies")
+    checks = [
+        (not safepath.is_module_name(data.get("name")), f"it names the module {data.get('name')!r}, which is not a module name"),
+        (not isinstance(files, list) or not files, "it lists no files"),
+        (outside is not None, f"it lists {outside!r}, which is not a file in the folder"),
+        (not _is_version(data.get("version")), f"its version {data.get('version')!r} is not a version"),
+        (data.get("kind") not in ("luau", "native"), f"its kind {data.get('kind')!r} is neither luau nor native"),
+        (not all(isinstance(data.get(k), str) for k in ("source", "spec", "sha256")), "its source, spec or sha256 is missing"),
+        (not isinstance(data.get("requested"), bool), "it does not say whether the module was asked for"),
+        (not (isinstance(deps, dict) and all(isinstance(v, str) for v in deps.values())), "its dependencies are not a table"),
+    ]
+    return data, next((message for failed, message in checks if failed), None)
+
+
+def _is_version(text: object) -> bool:
+    """Whether a note's version is one neoc writes: a version, or ``dev`` for a local module."""
+    if not isinstance(text, str) or text == "dev":
+        return text == "dev"
+    try:
+        Version.parse(text)
+    except VersionError:
+        return False
+    return True
 
 
 def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = None) -> None:
@@ -89,7 +116,6 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         )
     roots[module] = spec.manifest_text() if spec.kind != "file" else f"file:{spec.absolute_path(str(ctx.cwd))}"
     prefs: dict = {}
-    from .semver import Version
 
     for d in managed.values():
         if d["version"] != "dev":

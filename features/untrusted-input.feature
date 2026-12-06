@@ -75,6 +75,16 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | old                  | new              | problem                                                    |
       | neoc-simd_json.dylib | ../precious.txt  | it lists '../precious.txt', which is not a file in the folder |
       | name = "simd_json"   | name = "../simd" | it names the module '../simd', which is not a module name  |
+      | name = "simd_json"   | name = 3         | it names the module 3, which is not a module name          |
+      | name = "simd_json"   | name = [         | it is not valid TOML                                       |
+      | version = "0.1.5"    | version = "new"  | its version 'new' is not a version                         |
+      | version = "0.1.5"    | version = 1      | its version 1 is not a version                             |
+      | kind = "native"      | kind = "wasm"    | its kind 'wasm' is neither luau nor native                 |
+      | source =             | origin =         | its source, spec or sha256 is missing                      |
+      | requested = false    | requested = "no" | it does not say whether the module was asked for           |
+      | dependencies = {}    | dependencies = 3 | its dependencies are not a table                           |
+      | files = ["neoc-simd_json.dylib"] | files = [] | it lists no files                                |
+      | files = ["neoc-simd_json.dylib"] | files = "neoc-simd_json.dylib" | it lists no files            |
 
   Scenario: Removing a module from a folder removes a link in its place, never what the link points to
     Given github:acme/tools publishes
@@ -109,3 +119,61 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | neoc add file:../tools                      |
       | neoc module install file:../tools --into mods |
 
+
+  Scenario Outline: A local module's damaged manifest.json is refused, not crashed on
+    Given a native library "neoc-tools.dylib" built for neoc 0.2.0 is in "../tools"
+    And the file "../tools/manifest.json" contains
+      """
+      <manifest>
+      """
+    When I run "neoc add file:../tools --yes"
+    Then it fails saying "<error>"
+    And there is no neoc.toml
+
+    Examples:
+      | manifest                                                                     | error                                                    |
+      | not json                                                                     | manifest.json is not valid JSON                          |
+      | ["tools"]                                                                    | manifest.json is damaged: it is not a JSON object        |
+      | {"library": "neoc-tools.dylib"}                                              | manifest.json is damaged: it has no name                 |
+      | {"name": "tools", "library": "../neoc-tools.dylib"}                          | its library '../neoc-tools.dylib' is not a file in its folder |
+      | {"name": "tools", "library": "neoc-tools.dylib", "version": 3}               | manifest.json is damaged: its version is not text        |
+      | {"name": "tools", "library": "neoc-tools.dylib", "target": ["x"]}            | manifest.json is damaged: its target is not text         |
+      | {"name": "tools", "library": "neoc-tools.dylib", "dependencies": {"a": 1}}   | its dependencies are not a table of names to sources     |
+      | {"name": "tools", "library": "gone.dylib"}                                   | names the library gone.dylib, which is not in its folder |
+
+  Scenario Outline: A local module's damaged neoc.toml is refused, not crashed on
+    Given the file "../tools/init.luau" exists
+    And the file "../tools/neoc.toml" contains
+      """
+      <toml>
+      """
+    When I run "neoc add file:../tools"
+    Then it fails saying "<error>"
+    And there is no neoc.toml
+
+    Examples:
+      | toml                                                  | error                                                       |
+      | module = 3                                            | neoc.toml is damaged: [module] is not a table               |
+      | module = { name = 3 }                                 | neoc.toml is damaged: its module name is not text           |
+      | dependencies = 3                                      | neoc.toml is damaged: [dependencies] is not a table of names to sources |
+      | dependencies = { helpers = 3 }                        | neoc.toml is damaged: [dependencies] is not a table of names to sources |
+
+  Scenario Outline: A local module holding a link is refused, never followed out of its folder
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And a Luau module shared with the files util.luau is in "../shared"
+    And "../tools/<entry>" was replaced by a link to "<target>"
+    When I run "neoc add file:../tools"
+    Then it fails saying "<entry> is a link; neoc copies a local module's own files, never what a link points to"
+    And there is no neoc.toml
+
+    Examples:
+      | entry      | target              |
+      | leak.luau  | ../shared/util.luau |
+      | lib        | ../shared           |
+      | gone.luau  | ../nowhere.luau     |
+
+  Scenario: A local module's file whose name cannot be stored everywhere is refused, not left out
+    Given a Luau module tools with the files init.luau, a:b.luau is in "../tools"
+    When I run "neoc add file:../tools"
+    Then it fails saying "a:b.luau has a name neoc cannot store on every system"
+    And the fix is "rename it without ':' or '\'"
