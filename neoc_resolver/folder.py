@@ -73,6 +73,8 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
     network = ctx.network(None)
     solver = Solver(network, ctx.host)
     names = solver.module_names(spec, str(ctx.cwd))
+    if not names:
+        raise FolderError(f"{spec.source_id(str(ctx.cwd))} has no modules to install")
     if module is None:
         if len(names) != 1:
             raise FolderError(f"{spec.source_id(str(ctx.cwd))} has several modules: {', '.join(sorted(names))}", fix=f"add --module {sorted(names)[0]}")

@@ -115,6 +115,27 @@ Feature: Add a module to a project
     Then it fails saying "github:acme/formats has several modules: json, yaml"
     And the fix is "choose one: neoc add github:acme/formats --module json"
 
+  Scenario: A tag that is not a module release offers no module to choose from
+    Given github:acme/tools publishes
+      | tag     | module | kind | version |
+      | v1.0.0  | tools  | luau | 1.0.0   |
+      | nightly | extras | luau | 1.1.0   |
+    When I run "neoc add github:acme/tools"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      tools = "github:acme/tools#^1.0.0"
+      """
+
+  Scenario: A module whose name is not a Lua name is never added
+    Given github:acme/text publishes
+      | tag    | module     | kind |
+      | v1.0.0 | text-utils | luau |
+    When I run "neoc add github:acme/text"
+    Then it fails saying "github:acme/text has no modules to add"
+    And there is no neoc.toml
+
   Scenario: Choosing one module of several
     Given github:acme/formats publishes
       | tag    | module | kind |

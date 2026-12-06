@@ -140,6 +140,14 @@ Feature: Keep modules in a folder on package.cpath, without a project
     Then it fails saying "github:acme/formats has several modules: json, yaml"
     And the fix is "add --module json"
 
+  Scenario: A source with nothing to install says so
+    Given github:acme/tools publishes
+      | tag     | module | kind | version |
+      | nightly | tools  | luau | 1.0.0   |
+    When I run "neoc module install github:acme/tools --into mods"
+    Then it fails saying "github:acme/tools has no modules to install"
+    And there is no file "mods"
+
   Scenario: A folder becomes a project, with the modules I asked for and not what they brought in
     Given I ran "neoc module install github:acme/http-client --into mods"
     When I run "neoc init --from mods"

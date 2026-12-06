@@ -181,17 +181,12 @@ class Solver:
     def module_names(self, spec: specs.Specifier, base_dir: str | None) -> set[str]:
         """The module names a source offers: what ``neoc add`` chooses from when no name is given."""
         source = spec.source_id(base_dir)
-        dep = Dep("", spec, base_dir, ROOT, "your project")
         if spec.kind == "forge":
+            # the releases the solver would choose from: module tags, without problems
             releases = self._releases.setdefault(source, self.network.releases(source))
-            names: set[str] = set()
-            for release in releases:
-                if not release.problem:
-                    names.update(release.modules)
-            return names
+            return offer_from_releases(releases, "").module_names
         if spec.kind == "https":
             return set(self.network.folder(source).modules)
-        del dep
         return set(local_module_names(spec.absolute_path(base_dir), self.host))
 
     # --- solving --------------------------------------------------------------------------------------------------
