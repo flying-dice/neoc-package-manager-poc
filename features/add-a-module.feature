@@ -183,6 +183,39 @@ Feature: Add a module to a project
       colour = "blue"
       """
 
+  Scenario: neoc add keeps a comment that holds a bracket, and what follows it
+    Given neoc.toml contains
+      """
+      allow = [] # [permissions
+      main = "src/main.luau"
+      """
+    When I run "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
+    Then it succeeds
+    And neoc.toml is
+      """
+      allow = ["simd_json"] # [permissions
+      main = "src/main.luau"
+
+      [dependencies]
+      simd_json = "github:flying-dice/neoc-vnd-simd-json#^0.1.3"
+      """
+
+  Scenario: Adding a module again replaces its entry when the name is written in quotes
+    Given neoc.toml contains
+      """
+      [dependencies]
+      "simd_json" = "github:flying-dice/neoc-vnd-simd-json#^0.1.2"
+      """
+    When I run "neoc add github:flying-dice/neoc-vnd-simd-json#~0.1.3 --yes"
+    Then it succeeds
+    And neoc.toml is
+      """
+      allow = ["simd_json"]
+
+      [dependencies]
+      "simd_json" = "github:flying-dice/neoc-vnd-simd-json#~0.1.3"
+      """
+
   Scenario: A dependency written as a table is refused with the string form to use
     Given neoc.toml contains
       """

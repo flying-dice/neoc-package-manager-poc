@@ -149,6 +149,19 @@ Feature: Share one copy of a module across the tree, and two only when they are 
     When I run "neoc add github:acme/ping"
     Then it fails saying "modules depend on each other in a circle: ping 1.0.0 → pong 1.0.0 → ping 1.0.0"
 
+  Scenario: A circle in the newest versions makes neoc try older ones
+    Given github:acme/a publishes
+      | tag    | module | kind | depends on         |
+      | v1.0.0 | a      | luau |                    |
+      | v1.1.0 | a      | luau | b=github:acme/b#^1 |
+    And github:acme/b publishes
+      | tag    | module | kind | depends on         |
+      | v1.0.0 | b      | luau | a=github:acme/a#^1 |
+    When I run "neoc add github:acme/a#^1"
+    Then it succeeds
+    And neoc.lock has a at 1.0.0
+    And neoc.lock does not have b
+
   Scenario: A module that depends on itself is refused
     Given github:acme/ouroboros publishes
       | tag    | module    | kind | depends on                       |

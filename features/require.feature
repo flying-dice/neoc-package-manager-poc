@@ -125,6 +125,16 @@ Feature: Require modules the way Lua does, with the dependency tree in front
     Then it fails saying "http_client 2.0.1 has no module http_client.missing (looked for missing.luau, missing/init.luau in it)"
     And the fix is "http_client's own modules are http_client, http_client.util"
 
+  Scenario: A module whose release lists no files is its init.luau
+    Given github:acme/tools publishes
+      | tag    | module | kind | files |
+      | v1.0.0 | tools  | luau |       |
+    And I ran "neoc add github:acme/tools"
+    And the file "tools/missing.luau" exists
+    When the project's code requires "tools.missing"
+    Then it fails saying "tools 1.0.0 has no module tools.missing (looked for missing.luau, missing/init.luau in it)"
+    And the fix is "tools's own modules are tools"
+
   Scenario: A submodule of a native module is an entry point in its library
     Given github:flying-dice/neoc-vnd-simd-json publishes
       | tag    | module    | kind   |

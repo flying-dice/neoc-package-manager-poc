@@ -210,6 +210,26 @@ Feature: Get exactly the same modules on every machine, every time
     When I run "neoc install"
     Then it fails saying "neoc.lock is damaged: (project) needs http_client as 'http_client 2.0.1 github:acme/http-client', which it does not list"
 
+  Scenario Outline: A neoc.lock that lost part of itself is damaged, not an empty tree
+    Given I ran "neoc add github:acme/http-client --yes"
+    And <damage>
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is damaged: <problem>"
+    And the fix is "delete it and run neoc install"
+
+    Examples:
+      | damage                                                                                         | problem                                                           |
+      | neoc.lock ends just before "[resolved]"                                                        | it has no resolved                                                |
+      | neoc.lock ends just after "[[package]]"                                                        | package number 1 has no key                                       |
+      | someone edited "neoc.lock", replacing "http_client = "http_client" with "other = "http_client" | it does not say which package http_client is                       |
+      | someone edited "neoc.lock", replacing "version = "2.0.1"" with "version = 201"               | package 'http_client 2.0.1 github:acme/http-client' has a version that is not a string |
+      | someone edited "neoc.lock", replacing "target = "any"" with "target = 1"                       | package 'http_client 2.0.1 github:acme/http-client' has a build that has a target that is not a string |
+      | someone edited "neoc.lock", replacing "http_client = "http_client" with "http_client = 5 #"     | it resolves http_client to 5, which is not a package                |
+      | someone edited "neoc.lock", replacing "http_client = "github:" with "http_client = 5 #"         | it asks for http_client as 5, which is not a source                 |
+      | someone edited "neoc.lock", replacing "simd_json = "github:" with "simd_json = 3 #""             | it gives simd_json's permission to 3, which is not a source         |
+      | someone edited "neoc.lock", replacing "key = "http_client 2.0.1" with "key = "x" #"               | package 'x' has a key that is not a name, a version and a source    |
+      | someone edited "neoc.lock", replacing "{ simd_json = "simd_json" with "{ simd_json = 3, x = "simd_json" | package 'http_client 2.0.1 github:acme/http-client' needs simd_json as 3, which is not a package |
+
   Scenario: A command that needs a project says how to start one
     When I run "neoc install"
     Then it fails saying "there is no neoc.toml here or in any folder above"
@@ -224,3 +244,28 @@ Feature: Get exactly the same modules on every machine, every time
       """
       Fetched simd_json 0.1.3
       """
+
+  Scenario: Several installs at once into one empty store all succeed and share one copy of each build
+    Given github:acme/kit publishes
+      | tag    | module | kind | files                                                  |
+      | v1.0.0 | a      | luau | init.luau, a1.luau, a2.luau, a3.luau, a4.luau, a5.luau |
+      | v1.0.0 | b      | luau | init.luau, b1.luau, b2.luau, b3.luau, b4.luau, b5.luau |
+      | v1.0.0 | c      | luau | init.luau, c1.luau, c2.luau, c3.luau, c4.luau, c5.luau |
+      | v1.0.0 | d      | luau | init.luau, d1.luau, d2.luau, d3.luau, d4.luau, d5.luau |
+      | v1.0.0 | e      | luau | init.luau, e1.luau, e2.luau, e3.luau, e4.luau, e5.luau |
+      | v1.0.0 | f      | luau | init.luau, f1.luau, f2.luau, f3.luau, f4.luau, f5.luau |
+    And neoc.toml contains
+      """
+      [dependencies]
+      a = "github:acme/kit#^1"
+      b = "github:acme/kit#^1"
+      c = "github:acme/kit#^1"
+      d = "github:acme/kit#^1"
+      e = "github:acme/kit#^1"
+      f = "github:acme/kit#^1"
+      """
+    And I ran "neoc install"
+    When 8 runs of "neoc install --locked" start at once, 3 times over, each time from an empty store
+    Then every run succeeds
+    And the store holds nothing half-written
+    And running "neoc install --locked" again downloads nothing

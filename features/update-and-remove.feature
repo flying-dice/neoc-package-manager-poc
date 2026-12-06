@@ -92,6 +92,69 @@ Feature: Update, remove and inspect a project's modules
       """
     And neoc.lock records the permission for fast_hash as github:acme/fast-hash
 
+  Scenario: An update that drops a native helper removes the permission neoc gave it, and keeps mine
+    Given neoc.toml contains
+      """
+      allow = ["std:io"]
+      """
+    And I ran "neoc add github:acme/http-client --yes"
+    And github:acme/http-client publishes
+      | tag    | module      | kind |
+      | v2.1.0 | http_client | luau |
+    When I run "neoc update"
+    Then it succeeds
+    And the output says
+      """
+      Updated http_client 2.0.1 → 2.1.0
+      Removed simd_json 0.1.3, and its permission
+      """
+    And neoc.toml is
+      """
+      allow = ["std:io"]
+
+      [dependencies]
+      http_client = "github:acme/http-client#^2.0.1"
+      """
+    And neoc.lock records no permission for simd_json
+
+  Scenario: Adding a module again with a range that no longer needs a native helper removes the helper's permission
+    Given I ran "neoc add github:acme/http-client --yes"
+    And github:acme/http-client publishes
+      | tag    | module      | kind |
+      | v2.1.0 | http_client | luau |
+    When I run "neoc add github:acme/http-client#^2.1"
+    Then it succeeds
+    And the output says
+      """
+      Updated http_client 2.0.1 → 2.1.0 (github:acme/http-client#^2.1)
+      Removed the permission for simd_json (nothing needs it now)
+      """
+    And neoc.toml is
+      """
+      [dependencies]
+      http_client = "github:acme/http-client#^2.1"
+      """
+
+  Scenario: Editing neoc.toml so a native module is no longer needed removes its permission on the next install
+    Given github:acme/text-utils publishes
+      | tag    | module     | kind |
+      | v1.0.0 | text_utils | luau |
+    And I ran "neoc add github:acme/http-client --yes"
+    And neoc.toml contains
+      """
+      allow = ["simd_json"]
+
+      [dependencies]
+      text_utils = "github:acme/text-utils#^1"
+      """
+    When I run "neoc install"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      text_utils = "github:acme/text-utils#^1"
+      """
+
   Scenario: Removing a module keeps what something else still needs
     Given I ran "neoc add github:acme/http-client --yes"
     And I ran "neoc add github:acme/jobs"
@@ -104,6 +167,22 @@ Feature: Update, remove and inspect a project's modules
     And the output does not mention "Removed simd_json"
     And neoc.lock has simd_json 0.1.3 from github:flying-dice/neoc-vnd-simd-json
     And neoc.lock records the permission for simd_json as github:flying-dice/neoc-vnd-simd-json
+
+  Scenario: Removing a module whose name is written in quotes removes its entry
+    Given neoc.toml contains
+      """
+      [dependencies]
+      "jobs" = "github:acme/jobs#^1"
+      http_client = "github:acme/http-client#^2"
+      """
+    And I ran "neoc install"
+    When I run "neoc remove jobs"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      http_client = "github:acme/http-client#^2"
+      """
 
   Scenario: Removing a module that only something else brought in points at that module
     Given I ran "neoc add github:acme/http-client --yes"

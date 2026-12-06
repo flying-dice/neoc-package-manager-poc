@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import safepath
 from .errors import SourceError, SpecifierError, VersionError
 from .index import Build, Host, ModuleRelease, Release, library_ext
 from .semver import Version
@@ -31,6 +32,17 @@ ABI_RE = re.compile(rb"neoc-module/\d+ luau/[^\s\x00]+ mlua/[^\s\x00]+")
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def tree_sha256(root: Path, files: tuple[str, ...]) -> str:
+    """The checksum of a folder of files: each file's name and length go in with its bytes, so two folders match only
+    when they hold the same files with the same contents."""
+    digest = hashlib.sha256()
+    for name in files:
+        data = (root / name).read_bytes()
+        digest.update(f"{name}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()
 
 
 def host_of(source_id: str) -> str:
@@ -153,6 +165,13 @@ class Network:
         modules: dict[str, ModuleRelease] = {}
         problem = "it has no neoc-release.json" if data.get("no_index") else None
         for m in data.get("modules", []):
+            if not safepath.is_module_name(m["name"]):
+                problem = f"its neoc-release.json names a module {m['name']!r}, which is not a module name"
+                continue
+            outside = next((f for f in m.get("files", []) if not safepath.is_relative_file(f)), None)
+            if outside is not None:
+                problem = f"its neoc-release.json lists the file {outside!r} for {m['name']}, which is not a path inside the module"
+                continue
             try:
                 version = Version.parse(m["version"])
             except VersionError as error:
@@ -209,6 +228,12 @@ class Network:
         self._log(f"download {name} {version} {target} via {place}")
         return self.artifact_bytes(source_id, name, version, target, abi, data, tampered=self._tampered(source_id, place)), place
 
+    def current_commit(self, source_id: str, tag: str) -> str:
+        """The commit a release's tag points at today, or "" when the source has no such release (or records no commit)."""
+        entry, _ = self._source(source_id)
+        data = next((r for r in entry.get("releases", [entry.get("release")]) if r and r.get("tag") == tag), {})
+        return data.get("commit", "")
+
     def current_sha(self, source_id: str, tag: str, name: str, target: str, abi: str | None) -> str:
         """What the source's index says a build's checksum is today (to tell a replaced release from a damaged download)."""
         entry, _ = self._source(source_id)
@@ -234,14 +259,18 @@ def local_module_names(directory: str, host: Host) -> list[str]:
         raise SourceError(f"{directory} does not exist or is not a folder")
     manifest = root / "manifest.json"
     if manifest.is_file():
-        return [json.loads(manifest.read_text())["name"]]
-    names = sorted({_library_name(p.name, host) for p in root.iterdir() if _library_name(p.name, host)})
-    if (root / "init.luau").is_file():
+        names = [json.loads(manifest.read_text())["name"]]
+    else:
+        names = sorted({_library_name(p.name, host) for p in root.iterdir() if _library_name(p.name, host)})
+    if not manifest.is_file() and (root / "init.luau").is_file():
         project = _read_toml(root / "neoc.toml") if (root / "neoc.toml").is_file() else {}
         name = project.get("module", {}).get("name")
         if not name:
             raise SourceError(f"{directory} is a Luau module without a name", fix="add [module] name = \"…\" to its neoc.toml")
         names.append(name)
+    bad = next((n for n in names if not safepath.is_module_name(n)), None)
+    if bad is not None:
+        raise SourceError(f"{directory} names its module {bad!r}, which is not a module name", fix="name it as its code is required, such as tools")
     return names
 
 
@@ -268,9 +297,8 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
             local_dir=str(root),
         )
     if (root / "init.luau").is_file() and project.get("module", {}).get("name") == name:
-        files = tuple(sorted(str(p.relative_to(root)) for p in root.rglob("*.luau")))
-        content = b"".join((root / f).read_bytes() for f in files)
-        return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), sha256(content)),), files, str(root))
+        files = tuple(sorted(f for f in (p.relative_to(root).as_posix() for p in root.rglob("*.luau")) if safepath.is_relative_file(f)))
+        return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), tree_sha256(root, files)),), files, str(root))
     ext = library_ext(host.target)
     matches = [p for p in root.iterdir() if _library_name(p.name, host) == name]
     if len(matches) > 1:

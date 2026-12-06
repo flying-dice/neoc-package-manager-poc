@@ -144,6 +144,11 @@ def replaced(context, tag, source):
     next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["replaced"] = True
 
 
+@given("release {tag} of {source} has moved to commit {commit}")
+def moved(context, tag, source, commit):
+    next(r for r in context.world["sources"][source]["releases"] if r["tag"] == tag)["commit"] = commit
+
+
 @given("release {tag} of {source} has been deleted")
 def deleted(context, tag, source):
     releases = context.world["sources"][source]["releases"]
@@ -236,6 +241,47 @@ def file_exists(context, relative):
     path.write_text("-- a file\n")
 
 
+@given('someone edited "{relative}", replacing "{old}" with "{new}"')
+def edited_file(context, relative, old, new):
+    path = _path(context, relative)
+    text = path.read_text()
+    assert old in text, f"{relative} does not contain {old!r}:\n{text}"
+    path.write_text(text.replace(old, new))
+
+
+@given('"{relative}" was replaced by a link to "{target}"')
+def replaced_by_link(context, relative, target):
+    import shutil
+
+    path = context.project / relative
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+    path.symlink_to(target, target_is_directory=True)
+
+
+@given('the file "{relative}" was deleted')
+def file_deleted(context, relative):
+    _path(context, relative).unlink()
+
+
+@given('neoc.lock ends just before "{text}"')
+def lock_cut_before(context, text):
+    path = context.project / "neoc.lock"
+    content = path.read_text()
+    assert text in content, f"neoc.lock does not contain {text!r}"
+    path.write_text(content[: content.index(text)])
+
+
+@given('neoc.lock ends just after "{text}"')
+def lock_cut_after(context, text):
+    path = context.project / "neoc.lock"
+    content = path.read_text()
+    assert text in content, f"neoc.lock does not contain {text!r}"
+    path.write_text(content[: content.index(text) + len(text)] + "\n")
+
+
 @given('a native library "{file}" built for neoc {version} is in "{folder}"')
 def native_library(context, file, version, folder):
     path = _path(context, folder) / file
@@ -260,6 +306,16 @@ def luau_module(context, name, files, folder):
     (root / "neoc.toml").write_text(f'[module]\nname = "{name}"\n')
 
 
+@given('a Luau module {name} with the same files as the one in "{other}" is in "{folder}"')
+def luau_module_copy(context, name, other, folder):
+    source, root = _path(context, other), _path(context, folder)
+    for file in source.rglob("*.luau"):
+        target = root / file.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
+    (root / "neoc.toml").write_text(f'[module]\nname = "{name}"\n')
+
+
 @given('the module in "{folder}" depends on {name} = "{source}"')
 def local_depends(context, folder, name, source):
     path = _path(context, folder) / "neoc.toml"
@@ -273,6 +329,20 @@ def local_depends(context, folder, name, source):
 def in_folder(context, relative):
     context.cwd = _path(context, relative)
     context.cwd.mkdir(parents=True, exist_ok=True)
+
+
+@given('the folder "{relative}" was moved to "{target}"')
+def folder_moved(context, relative, target):
+    source, destination = _path(context, relative), context.project / target
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(destination)
+    if context.cwd == source or source in context.cwd.parents:
+        context.cwd = destination / context.cwd.relative_to(source)
+
+
+@given('neoc.toml points {name} at the absolute path of "{relative}"')
+def toml_absolute(context, name, relative):
+    (context.cwd / "neoc.toml").write_text(f'[dependencies]\n{name} = "file://{_path(context, relative)}"\n')
 
 
 @given("the store is empty")
@@ -307,6 +377,28 @@ def i_run_answer(context, command, answer):
 def i_run(context, command):
     _snapshot(context)
     context.result = run_neoc(context, command)
+
+
+@when('{count:d} runs of "{command}" start at once, {rounds:d} times over, each time from an empty store')
+def runs_at_once(context, count, command, rounds):
+    import shutil
+
+    _snapshot(context)
+    argv = shlex.split(command)
+    assert argv and argv[0] == "neoc", f"a command starts with neoc: {command}"
+    env = _env(context)
+    context.results = []
+    for _ in range(rounds):
+        shutil.rmtree(context.home / "store", ignore_errors=True)
+        procs = [
+            subprocess.Popen(context.neoc + argv[1:], cwd=context.cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for _ in range(count)
+        ]
+        for p in procs:
+            out, err = p.communicate()
+            context.results.append(Result(p.returncode, out, err))
+    context.result = context.results[-1]
 
 
 @when("the project's code requires \"{name}\"")
@@ -352,6 +444,28 @@ def app_requires_allowing(context, folder, name, allow):
 def succeeds(context):
     result = _result(context)
     assert result.code == 0, _show(result)
+
+
+@then("every run succeeds")
+def every_run_succeeds(context):
+    failed = [r for r in context.results if r.code != 0]
+    assert not failed, f"{len(failed)} of {len(context.results)} failed:" + "".join(_show(r) for r in failed[:2])
+
+
+@then("the store holds nothing half-written")
+def store_clean(context):
+    entries = sorted(p.name for p in (context.home / "store").iterdir())
+    stray = [e for e in entries if not re.fullmatch(r"[0-9a-f]{64}", e)]
+    assert not stray, f"the store holds {stray}"
+
+
+@then('running "{command}" again downloads nothing')
+def again_downloads_nothing(context, command):
+    context.log.write_text("")
+    result = run_neoc(context, command)
+    assert result.code == 0, _show(result)
+    downloads = [line for line in _log(context) if line.startswith("download ")]
+    assert not downloads, f"downloaded: {downloads}"
 
 
 @then('it fails saying "{text}"')
@@ -432,7 +546,7 @@ def lock_versions(context, name, versions):
 
 @then('neoc.lock has {name} {version} from the folder "{relative}"')
 def lock_has_local(context, name, version, relative):
-    source = "file://" + str(_path(context, relative))
+    source = "file:" + os.path.relpath(_path(context, relative), context.project.resolve())
     found = [(p["name"], p["version"], p["source"]) for p in _lock(context).get("package", [])]
     assert (name, version, source) in found, f"neoc.lock has {found}"
 
@@ -447,6 +561,30 @@ def lock_has(context, name, version, source):
 def lock_lacks(context, name):
     found = [p["name"] for p in _lock(context).get("package", [])]
     assert name not in found, f"neoc.lock has {found}"
+
+
+@then("neoc.lock records {name} at commit {commit}")
+def lock_commit(context, name, commit):
+    package = next(p for p in _lock(context)["package"] if p["name"] == name)
+    assert package.get("commit") == commit, f"{name} is at commit {package.get('commit')!r}"
+
+
+@then('"{relative}" says it has {name} from "{source}"')
+def lock_file_has_source(context, relative, name, source):
+    found = [p["source"] for p in tomllib.loads(_path(context, relative).read_text()).get("package", []) if p["name"] == name]
+    assert found == [source], f"{relative} has {name} from {found}"
+
+
+@then('"{relative}" says {name}\'s files are in the app\'s lib folder')
+def app_lock_path(context, relative, name):
+    package = next(p for p in tomllib.loads(_path(context, relative).read_text())["package"] if p["name"] == name)
+    assert re.fullmatch(r"lib/[0-9a-f]{64}", package.get("path", "")), f"{name}'s path is {package.get('path')!r}"
+
+
+@then("neoc.lock lists the files {files} for {name}")
+def lock_files(context, files, name):
+    package = next(p for p in _lock(context)["package"] if p["name"] == name)
+    assert package.get("luau_files") == _split(files), f"{name} lists {package.get('luau_files')}"
 
 
 @then("neoc.lock has builds of {name} for {targets}")
@@ -501,6 +639,15 @@ def loads_file(context, relative):
     assert match and Path(match[1]).resolve() == _path(context, relative), f"expected {relative}" + _show(result)
 
 
+@then('the file it loads says "{text}"')
+def loaded_file_says(context, text):
+    result = _result(context)
+    match = re.search(r"loaded \S+: (\S+)", result.out)
+    assert match, _show(result)
+    content = Path(match[1]).read_text()
+    assert text in content, f"{match[1]} holds {content!r}" + _show(result)
+
+
 @then("its entry point is {symbol}")
 def entry_point(context, symbol):
     result = _result(context)
@@ -544,6 +691,42 @@ def folder_holds_files(context, relative):
     have = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
     want = sorted(line.strip() for line in context.text.splitlines() if line.strip())
     assert have == want, f"{relative} holds {have}"
+
+
+@then('the file "{relative}" is still there')
+def file_still_there(context, relative):
+    assert _path(context, relative).is_file(), f"{relative} is gone" + _show(_result(context))
+
+
+@then('the file "{relative}" no longer says "{text}"')
+def file_no_longer_says(context, relative, text):
+    content = _path(context, relative).read_text()
+    assert text not in content, f"{relative} still says {text!r}: {content!r}" + _show(_result(context))
+
+
+@then('"{relative}" is not a link')
+def not_a_link(context, relative):
+    path = context.project / relative
+    assert path.exists() and not path.is_symlink(), f"{relative} is a link or missing" + _show(_result(context))
+
+
+@then('there is no file "{relative}"')
+def no_file(context, relative):
+    assert not _path(context, relative).exists(), f"{relative} exists" + _show(_result(context))
+
+
+@then('the folder "{relative}" has nothing in it but {names}')
+def folder_only(context, relative, names):
+    have = sorted(p.name for p in _path(context, relative).iterdir())
+    assert have == sorted(_split(names)), f"{relative} has {have}" + _show(_result(context))
+
+
+@then('"{relative}" can be read by everyone')
+def readable_by_everyone(context, relative):
+    path = _path(context, relative)
+    mode = path.stat().st_mode & 0o777
+    wanted = 0o555 if path.is_dir() else 0o444
+    assert mode & wanted == wanted, f"{relative} has mode {oct(mode)}" + _show(_result(context))
 
 
 @then('"{relative}" says {key} = "{value}"')

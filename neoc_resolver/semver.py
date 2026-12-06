@@ -233,7 +233,8 @@ class Requirement:
         if re.search(r"\d\s+-\s+\d", whole):
             raise RequirementError(f"{whole!r}: hyphen ranges (npm syntax) are not supported", fix="write >=1.2, <1.5")
         if re.match(r"^[\^~=<>]*\s*[vV]\d", whole):
-            raise RequirementError(f"{whole!r} has a 'v' prefix", fix=f"write {re.sub(r'[vV](?=\d)', '', whole, count=1)!r}")
+            spelled = re.sub(r"[vV](?=\d)", "", whole, count=1)
+            raise RequirementError(f"{whole!r} has a 'v' prefix", fix=f"write {spelled!r}")
         pieces = [p.strip() for p in whole.split(",")]
         if any(not p for p in pieces):
             raise RequirementError(f"{whole!r} has an empty comparator between commas")

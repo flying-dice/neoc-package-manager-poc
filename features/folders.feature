@@ -201,9 +201,120 @@ Feature: Keep modules in a folder on package.cpath, without a project
     And the folder "mods" holds
       """
       helpers/init.luau
-      helpers/neoc.toml
       neoc-helpers.toml
       neoc-tools.toml
       tools/init.luau
-      tools/neoc.toml
       """
+
+  Scenario: A local module brings only its Luau files into a folder, and installing again puts back a changed one
+    Given a Luau module tools with the files init.luau, util.luau, .Complete/x.luau is in "../tools"
+    And the file "../tools/README.md" exists
+    And I ran "neoc module install file:../tools --into mods"
+    And someone edited "mods/tools/util.luau", replacing "util.luau" with "util.luau, edited by hand"
+    When I run "neoc module install file:../tools --into mods"
+    Then it succeeds
+    And the folder "mods" holds
+      """
+      neoc-tools.toml
+      tools/init.luau
+      tools/util.luau
+      """
+    And the file "mods/tools/util.luau" no longer says "edited by hand"
+
+  Scenario: A file neoc did not put in the folder is never replaced by a module's folder
+    Given github:acme/tools publishes
+      | tag    | module | kind |
+      | v1.0.0 | tools  | luau |
+    And the file "mods/tools" exists
+    When I run "neoc module install github:acme/tools --into mods"
+    Then it fails saying "mods/tools is already there and neoc did not install it"
+    And the file "mods/tools" is still there
+
+  Scenario: Installing again puts back a file that was removed from the folder
+    Given I ran "neoc module install github:acme/http-client --into mods"
+    And the file "mods/http_client/util.luau" was deleted
+    When I run "neoc module install github:acme/http-client --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired http_client 2.0.1 → mods/http_client
+      """
+    And the folder "mods" holds
+      """
+      http_client/init.luau
+      http_client/util.luau
+      neoc-http_client.toml
+      neoc-simd_json.dylib
+      neoc-simd_json.toml
+      """
+
+  Scenario: Installing again puts back a library that was changed in the folder
+    Given I ran "neoc module install github:flying-dice/neoc-vnd-simd-json#=0.2.1 --into mods"
+    And the file "mods/neoc-simd_json.dylib" exists
+    When I run "neoc module install github:flying-dice/neoc-vnd-simd-json#=0.2.1 --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired simd_json 0.2.1 → mods/neoc-simd_json.dylib
+      """
+
+  Scenario: Installing again puts back a Luau file that was changed in the folder
+    Given I ran "neoc module install github:acme/http-client --into mods"
+    And someone edited "mods/http_client/util.luau", replacing "util.luau" with "util.luau, edited by hand"
+    When I run "neoc module install github:acme/http-client --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired http_client 2.0.1 → mods/http_client
+      """
+    And the file "mods/http_client/util.luau" no longer says "edited by hand"
+
+  Scenario: Installing again puts back the init.luau of a module whose release lists no files
+    Given github:acme/tools publishes
+      | tag    | module | kind | files |
+      | v1.0.0 | tools  | luau |       |
+    And I ran "neoc module install github:acme/tools --into mods"
+    And someone edited "mods/tools/init.luau", replacing "init.luau" with "init.luau, edited by hand"
+    When I run "neoc module install github:acme/tools --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired tools 1.0.0 → mods/tools
+      """
+    And the file "mods/tools/init.luau" no longer says "edited by hand"
+
+  Scenario: Installing again replaces a module's folder that was swapped for a link, even with the same files behind it
+    Given github:acme/tools publishes
+      | tag    | module | kind | files                 |
+      | v1.0.0 | tools  | luau | init.luau, lib/a.luau |
+    And I ran "neoc module install github:acme/tools --into mods"
+    And the folder "mods/tools/lib" was moved to "shared/lib"
+    And "mods/tools/lib" was replaced by a link to "../../shared/lib"
+    When I run "neoc module install github:acme/tools --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired tools 1.0.0 → mods/tools
+      """
+    And "mods/tools/lib" is not a link
+    And the file "shared/lib/a.luau" is still there
+
+  Scenario: A module that turns from Luau into native code leaves no Luau files to shadow its library
+    Given github:acme/tools publishes
+      | tag    | module | kind   |
+      | v1.0.0 | tools  | luau   |
+      | v2.0.0 | tools  | native |
+    And I ran "neoc module install github:acme/tools#=1.0.0 --into mods"
+    When I run "neoc module install github:acme/tools#^2 --into mods"
+    Then it succeeds
+    And the folder "mods" holds
+      """
+      neoc-tools.dylib
+      neoc-tools.toml
+      """
+
+  Scenario: A library installed into a folder can be read by everyone
+    When I run "neoc module install github:flying-dice/neoc-vnd-simd-json#=0.2.1 --into mods"
+    Then it succeeds
+    And "mods/neoc-simd_json.dylib" can be read by everyone
+

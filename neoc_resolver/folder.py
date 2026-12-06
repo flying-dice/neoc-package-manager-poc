@@ -14,13 +14,17 @@ needs two cannot be installed into a folder, and the error says so and why.
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from . import lock as lockfile
+from . import safepath
 from . import specifier as specs
 from .errors import FolderError
 from .index import library_ext
+from .network import sha256
 from .project import Context
 from .semver import Requirement
 from .solver import ROOT, Solver
@@ -37,13 +41,23 @@ def sidecar_name(name: str) -> str:
     return f"neoc-{name}.toml"
 
 
-def read_folder(folder: Path) -> tuple[dict[str, dict], list[str]]:
-    """The modules neoc installed in ``folder`` (by name), and the files in it that neoc did not put there."""
+def read_folder(folder: Path, label: str) -> tuple[dict[str, dict], list[str]]:
+    """The modules neoc installed in ``folder`` (by name), and the files in it that neoc did not put there.
+
+    A note that names something outside the folder is refused before anything in the folder is changed."""
     managed: dict[str, dict] = {}
     if not folder.is_dir():
         return managed, []
     for side in sorted(folder.glob("neoc-*.toml")):
         data = tomllib.loads(side.read_text())
+        outside = next((f for f in data.get("files", []) if not safepath.is_entry_name(f)), None)
+        checks = [
+            (not safepath.is_module_name(data["name"]), f"it names the module {data['name']!r}, which is not a module name"),
+            (outside is not None, f"it lists {outside!r}, which is not a file in the folder"),
+        ]
+        problem = next((message for failed, message in checks if failed), None)
+        if problem:
+            raise FolderError(f"{label.rstrip('/')}/{side.name} is damaged: {problem}", fix=f"delete {side.name} and the files it installed, then install again")
         managed[data["name"]] = data
     owned = {sidecar_name(n) for n in managed} | {f for d in managed.values() for f in d.get("files", [])}
     unmanaged = sorted(
@@ -63,7 +77,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         if len(names) != 1:
             raise FolderError(f"{spec.source_id(str(ctx.cwd))} has several modules: {', '.join(sorted(names))}", fix=f"add --module {sorted(names)[0]}")
         module = next(iter(names))
-    managed, unmanaged = read_folder(folder)
+    managed, _ = read_folder(folder, folder_arg)
     roots = {n: d["spec"] for n, d in managed.items() if d.get("requested")}
     source = spec.source_id(str(ctx.cwd))
     if module in managed and managed[module]["source"] != source:
@@ -96,12 +110,13 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
 
     lock = lockfile.from_resolution(resolution, ctx.host, roots, {})
     ext = library_ext(ctx.host.target)
+    owned = {f for d in managed.values() for f in d.get("files", [])}
     plan: dict[str, list[str]] = {}
     for key, p in lock.packages.items():
         files = [f"neoc-{p.name}.{ext}"] if p.kind == "native" else [p.name]
         plan[p.name] = files
         for f in files:
-            if f in unmanaged:
+            if f not in owned and ((folder / f).exists() or (folder / f).is_symlink()):
                 raise FolderError(f"{folder_arg}/{f} is already there and neoc did not install it", fix="move or delete it, then install again")
     store = Store(ctx.home)
     fetched: list[str] = []
@@ -118,15 +133,16 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         assert build is not None
         installed = store.install(p, build, network, ctx.host.target, fetched)
         previous = managed.get(p.name)
-        unchanged = previous is not None and previous.get("sha256") == build.sha256
+        same = previous is not None and previous.get("sha256") == build.sha256
+        unchanged = same and _intact(folder, p, build.sha256, plan[p.name][0], installed.root)
         if not unchanged:
             if p.kind == "native":
                 assert installed.library is not None
-                shutil.copyfile(installed.library, folder / plan[p.name][0])
+                _place_file(installed.library, folder / plan[p.name][0])
             else:
-                target = folder / p.name
-                _delete(target)
-                shutil.copytree(installed.root, target, ignore=shutil.ignore_patterns(".complete"))
+                _place_tree(installed.root, p.luau_entries, folder / p.name)
+        for stale in sorted(set(previous.get("files", []) if previous else []) - set(plan[p.name])):
+            _delete(folder / stale)
         requested = p.name in roots
         spec_text = roots.get(p.name) or _spec_for(p)
         deps = {n: f"{lock.packages[k].source} {lock.packages[k].version}" for n, k in p.dependencies.items()}
@@ -139,7 +155,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         )
         if unchanged:
             continue
-        verb = "Updated" if previous is not None else "Installed"
+        verb = "Repaired" if same else "Updated" if previous is not None else "Installed"
         detail = f" (was {previous['version']})" if previous is not None and previous["version"] != p.version else ""
         ctx.say(f"{verb} {p.name} {p.version}{detail} → {folder_arg.rstrip('/')}/{plan[p.name][0]}")
     natives = sorted(p.name for p in lock.packages.values() if p.kind == "native")
@@ -155,18 +171,71 @@ def _spec_for(p: lockfile.LockedPackage) -> str:
     return p.source
 
 
+def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str, stored: Path) -> bool:
+    """Whether what neoc put in the folder for ``p`` is still as it left it: the library, or each Luau file, unchanged."""
+    path = folder / entry
+    if p.kind == "native":
+        return _same_file(path) and sha256(path.read_bytes()) == sha
+    return path.is_dir() and not path.is_symlink() and all(
+        _plain(path, f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_entries
+    )
+
+
+def _plain(root: Path, rel: str) -> bool:
+    """Whether ``root/rel`` is a plain file reached through no link (neither it nor a folder on the way is one)."""
+    parts = Path(rel).parts
+    steps = [root.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
+    return not any(step.is_symlink() for step in steps) and _same_file(steps[-1])
+
+
+def _same_file(path: Path) -> bool:
+    """Whether ``path`` is a plain file, not a link to one."""
+    return path.is_file() and not path.is_symlink()
+
+
+def _place_file(source: Path, destination: Path) -> None:
+    """Copy a library into the folder under a temporary name, then put it in place (replacing a link, not its target)."""
+    fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=".neoc-")
+    os.close(fd)
+    try:
+        shutil.copyfile(source, temp)
+        os.replace(safepath.ordinary(Path(temp)), destination)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _place_tree(source: Path, files: list[str], destination: Path) -> None:
+    """Copy a Luau module's files in beside its old copy, swap them, then remove the old one."""
+    holder = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".neoc-"))
+    try:
+        for f in files:
+            target = safepath.inside(holder / "new", f)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / f, target)
+        moved = destination.exists() or destination.is_symlink()
+        if moved:
+            os.rename(destination, holder / "old")
+        try:
+            os.rename(holder / "new", destination)
+        finally:  # if the new copy could not be put in place, the old one goes back
+            if moved and not (destination.exists() or destination.is_symlink()): os.rename(holder / "old", destination)  # noqa: E701
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+
+
 def _delete(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path)
-    elif path.exists():
+    """Remove a file or folder neoc put in a folder. A link is removed itself; what it points to is never touched."""
+    if path.is_symlink() or path.is_file():
         path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
 
 
 def list_folder(ctx: Context, folder_arg: str) -> None:
     folder = (ctx.cwd / folder_arg)
     if not folder.is_dir():
         raise FolderError(f"{folder_arg} is not a folder")
-    managed, unmanaged = read_folder(folder)
+    managed, unmanaged = read_folder(folder, folder_arg)
     for name, d in managed.items():
         how = "requested" if d.get("requested") else "needed by " + ", ".join(
             sorted(n for n, other in managed.items() if name in other.get("dependencies", {}))
@@ -183,7 +252,7 @@ def init_from(ctx: Context, folder_arg: str) -> None:
 
     if (ctx.cwd / manifests.FILE).exists():
         raise FolderError(f"{manifests.FILE} already exists here", fix="add the folder's modules to it with neoc add")
-    managed, unmanaged = read_folder(ctx.cwd / folder_arg)
+    managed, unmanaged = read_folder(ctx.cwd / folder_arg, folder_arg)
     requested = {n: d for n, d in managed.items() if d.get("requested")}
     if not requested:
         raise FolderError(f"{folder_arg} has no modules installed by neoc", fix="neoc init --from needs the neoc-<name>.toml files neoc module install writes")

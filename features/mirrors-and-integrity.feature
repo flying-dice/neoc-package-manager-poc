@@ -99,6 +99,37 @@ Feature: Fetch from a mirror and never run files that differ from what was locke
     When I run "neoc install"
     Then it succeeds
 
+  Scenario Outline: Changing another dependency never re-trusts a release that changed after locking
+    Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
+    And github:acme/text-utils publishes
+      | tag    | module     | kind |
+      | v1.0.0 | text_utils | luau |
+    And <change>
+    When I run "neoc add github:acme/text-utils"
+    Then it fails saying "<problem>"
+    And the fix is "run `neoc update simd_json`"
+    And neoc.lock is unchanged
+    And neoc.toml is unchanged
+
+    Examples:
+      | change                                                                          | problem                                                                                                      |
+      | release v0.1.3 of github:flying-dice/neoc-vnd-simd-json has had its files replaced | simd_json 0.1.3's files in release v0.1.3 of github:flying-dice/neoc-vnd-simd-json were replaced after neoc.lock was written |
+      | release v0.1.3 of github:flying-dice/neoc-vnd-simd-json has moved to commit d00d1e | release v0.1.3 of github:flying-dice/neoc-vnd-simd-json now points at commit d00d1e, not c0ffee0 as neoc.lock records |
+
+  Scenario: Fetching a locked build checks that its release still points at the locked commit
+    Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
+    And release v0.1.3 of github:flying-dice/neoc-vnd-simd-json has moved to commit d00d1e
+    When I run "neoc install --locked"
+    Then it fails saying "release v0.1.3 of github:flying-dice/neoc-vnd-simd-json now points at commit d00d1e, not c0ffee0 as neoc.lock records"
+    And the fix is "if the move is expected, run `neoc update simd_json`; otherwise ask the publisher why the tag moved"
+
+  Scenario: Accepting a moved release with neoc update
+    Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
+    And release v0.1.3 of github:flying-dice/neoc-vnd-simd-json has moved to commit d00d1e
+    When I run "neoc update simd_json"
+    Then it succeeds
+    And neoc.lock records simd_json at commit d00d1e
+
   Scenario: An https folder can be mirrored too
     Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds
       | module    | kind | version |

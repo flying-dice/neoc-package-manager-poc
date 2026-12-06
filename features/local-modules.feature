@@ -113,3 +113,49 @@ Feature: Work on a module locally and use it live
       """
     When I run "neoc add file:../tools"
     Then it fails saying "neoc.toml is not valid TOML"
+
+  Scenario: neoc.lock records a local module's folder relative to the project
+    Given a Luau module tools with the files init.luau is in "tools"
+    When I run "neoc add file:tools"
+    Then it succeeds
+    And "neoc.lock" says it has tools from "file:tools"
+
+  Scenario Outline: A project moved with its local modules still finds them
+    Given a Luau module tools with the files init.luau is in "app/tools"
+    And a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "app/my-mod"
+    And I am in the folder "app"
+    And I ran "neoc add file:tools"
+    And I ran "neoc add file:my-mod --yes"
+    And the folder "app" was moved to "moved"
+    When I run "neoc require <name> <flags>"
+    Then it loads "<file>"
+
+    Examples:
+      | name   | flags    | file                        |
+      | tools  |          | moved/tools/init.luau       |
+      | tools  | --locked | moved/tools/init.luau       |
+      | my_mod | --locked | moved/my-mod/libmy_mod.dylib |
+
+  Scenario: A local module written as an absolute path that no longer matches neoc.lock makes it out of date
+    Given a Luau module tools with the files init.luau is in "shared/tools"
+    And I am in the folder "app"
+    And neoc.toml points tools at the absolute path of "shared/tools"
+    And I ran "neoc install"
+    And the folder "app" was moved to "deeper/app"
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: neoc.toml's tools is file://"
+    And the fix is "run neoc install without --locked, and commit the new neoc.lock"
+
+  Scenario: A local module with files in a hidden folder installs again from its lock
+    Given a Luau module tools with the files init.luau, .cache/x.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    When I run "neoc install --locked"
+    Then it succeeds
+
+  Scenario: A local module's files in a folder named like the store's mark are left out, not locked
+    Given a Luau module tools with the files init.luau, .complete/x.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    When I run "neoc install --locked"
+    Then it succeeds
+    And neoc.lock lists the files init.luau for tools
+

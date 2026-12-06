@@ -8,11 +8,14 @@ tree can be rebuilt without the network: that is what ``require`` searches and w
 
 from __future__ import annotations
 
+import os
+import posixpath
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import tomlout
-from .errors import LockError
+from . import safepath, tomlout
+from .errors import IntegrityError, LockError
 from .index import Host
 from .semver import Version
 from .solver import ROOT, Package, Resolution
@@ -55,6 +58,11 @@ class LockedPackage:
         return f"{self.name} {self.version}"
 
     @property
+    def luau_entries(self) -> list[str]:
+        """The Luau files a Luau module is made of: those listed, or ``init.luau`` when none are (none for native code)."""
+        return [] if self.kind == "native" else self.luau_files or ["init.luau"]
+
+    @property
     def is_local(self) -> bool:
         return self.source.startswith("file://")
 
@@ -91,7 +99,7 @@ class Lock:
                 prefs.setdefault((p.source, p.name), set()).add(Version.parse(p.version))
         return prefs
 
-    def stale_reason(self, dependencies: dict[str, str], host: Host) -> str | None:
+    def stale_reason(self, dependencies: dict[str, str], host: Host, base: str) -> str | None:
         from . import specifier as specs
 
         def norm(d: dict[str, str]) -> dict[str, str]:
@@ -99,6 +107,11 @@ class Lock:
 
         if norm(self.dependencies) != norm(dependencies):
             return "neoc.toml's dependencies changed since neoc.lock was written"
+        for name, text in sorted(dependencies.items()):
+            spec = specs.parse(text)
+            locked = self.packages[self.resolved[name]].source
+            if spec.kind == "file" and spec.source_id(base) != locked:
+                return f"neoc.toml's {name} is {spec.source_id(base)}, and neoc.lock has it at {locked}"
         if self.abi != host.abi:
             return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
         return None
@@ -116,15 +129,44 @@ def release_url(source: str, tag: str, file: str) -> str:
     return source + file  # an https: folder
 
 
-def from_resolution(resolution: Resolution, host: Host, dependencies: dict[str, str], grants: dict[str, str]) -> Lock:
+def from_resolution(
+    resolution: Resolution, host: Host, dependencies: dict[str, str], grants: dict[str, str],
+    previous: Lock | None = None, accept: frozenset[str] | None = frozenset(),
+) -> Lock:
+    """The lock for a resolution. A package that ``previous`` already locked at the same version and source keeps the
+    commit and checksums recorded there: a release that changed since is refused unless its name is in ``accept``
+    (what ``neoc update`` was asked to update; None accepts everything)."""
     packages: dict[str, LockedPackage] = {}
     for key, p in sorted(resolution.packages.items()):
         packages[key] = _locked(p, resolution.edges.get(key, {}), host)
+        old = previous.packages.get(key) if previous else None
+        if old is not None and not old.is_local and accept is not None and p.name not in accept:
+            packages[key] = _kept(old, packages[key])
     # a permission stays while a module of that name is in the tree, even if its source changed: then it is the
     # record of what was allowed, so neoc can say "allowed from X, but this comes from Y"
     names = {p.name for p in packages.values()}
     kept = {n: s for n, s in grants.items() if n in names}
     return Lock(host.neoc, host.abi, dict(dependencies), dict(resolution.edges.get(ROOT, {})), packages, kept)
+
+
+def _kept(old: LockedPackage, new: LockedPackage) -> LockedPackage:
+    """``new`` with ``old``'s provenance, after checking that the release has not changed since ``old`` was locked."""
+    if new.commit != old.commit:
+        raise IntegrityError(moved_message(old.source, old.tag, new.commit, old.commit), fix=f"run `neoc update {old.name}` if the move is expected")
+    recorded = {(b.target, b.abi): b for b in old.builds}
+    if any((b.target, b.abi) in recorded and recorded[(b.target, b.abi)].sha256 != b.sha256 for b in new.builds):
+        raise IntegrityError(
+            f"{old.label}'s files in release {old.tag} of {old.source} were replaced after neoc.lock was written",
+            fix=f"if the new files are expected, run `neoc update {old.name}`; otherwise ask the publisher why the release changed",
+        )
+    added = [b for b in new.builds if (b.target, b.abi) not in recorded]  # a platform the release did not have before
+    new.builds = sorted(old.builds + added, key=lambda b: b.target)
+    new.index_sha256 = old.index_sha256
+    return new
+
+
+def moved_message(source: str, tag: str, now: str, recorded: str) -> str:
+    return f"release {tag} of {source} now points at commit {now}, not {recorded} as neoc.lock records"
 
 
 def _locked(p: Package, deps: dict[str, str], host: Host) -> LockedPackage:
@@ -150,53 +192,87 @@ def _locked(p: Package, deps: dict[str, str], host: Host) -> LockedPackage:
     )
 
 
-def dumps(lock: Lock) -> str:
+def dumps(lock: Lock, base: str) -> str:
+    """neoc.lock's text. A local module's folder is written relative to ``base``, the folder neoc.lock is in, so the
+    project can be moved or checked out elsewhere with its local modules."""
+    to = _Portable(base)
     out = [
         "# neoc.lock: written by neoc. Commit it; do not edit it.",
         tomlout.table("", {"version": FORMAT, "neoc": lock.neoc, "abi": lock.abi}),
         "",
         tomlout.table("dependencies", dict(sorted(lock.dependencies.items()))),
         "",
-        tomlout.table("resolved", dict(sorted(lock.resolved.items()))),
+        tomlout.table("resolved", {k: to.key(v) for k, v in sorted(lock.resolved.items())}),
         "",
-        tomlout.table("grants", dict(sorted(lock.grants.items()))),
+        tomlout.table("grants", {k: to.source(v) for k, v in sorted(lock.grants.items())}),
     ]
     for p in lock.packages.values():
+        local = to.path if p.is_local else str
         fields = {
-            "key": p.key, "name": p.name, "version": p.version, "source": p.source, "kind": p.kind,
+            "key": to.key(p.key), "name": p.name, "version": p.version, "source": to.source(p.source), "kind": p.kind,
         }
-        for optional in ("tag", "commit", "index_sha256", "path"):
+        for optional in ("tag", "commit", "index_sha256"):
             if getattr(p, optional):
                 fields[optional] = getattr(p, optional)
+        if p.path:
+            fields["path"] = local(p.path)
         if p.luau_files:
             fields["luau_files"] = p.luau_files
-        fields["dependencies"] = p.dependencies
+        fields["dependencies"] = {k: to.key(v) for k, v in p.dependencies.items()}
         fields["builds"] = [
-            {k: v for k, v in (("target", b.target), ("abi", b.abi), ("file", b.file), ("sha256", b.sha256), ("url", b.url)) if v is not None}
+            {k: v for k, v in (("target", b.target), ("abi", b.abi), ("file", local(b.file)), ("sha256", b.sha256), ("url", local(b.url))) if v is not None}
             for b in p.builds
         ]
         out += ["", tomlout.array_table("package", fields)]
     return "\n".join(out) + "\n"
 
 
-def loads(text: str, where: str = FILE) -> Lock:
+def loads(text: str, where: str, base: str) -> Lock:
+    """Read neoc.lock's text; ``base`` is the folder it is in, which its local modules' folders are relative to."""
+    to = _Absolute(base)
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise LockError(f"{where} is damaged ({error})", fix="delete it and run neoc install to write it again") from None
     if data.get("version") != FORMAT:
         raise LockError(f"{where} is format {data.get('version')!r}, which this neoc does not read", fix="upgrade neoc, or delete it and run neoc install")
+    damaged = lambda problem: LockError(f"{where} is damaged: {problem}", fix="delete it and run neoc install")  # noqa: E731
+    problem = _shape(data, _LOCK_REQUIRED, _LOCK_OPTIONAL)
+    if problem:
+        raise damaged(f"it {problem}")
+    problem = next((f"it asks for {k} as {v!r}, which is not a source" for k, v in data["dependencies"].items() if not isinstance(v, str)), None)
+    problem = problem or next((f"it resolves {k} to {v!r}, which is not a package" for k, v in data["resolved"].items() if not _is_key(v)), None)
+    problem = problem or next(
+        (f"it gives {k}'s permission to {v!r}, which is not a source" for k, v in data.get("grants", {}).items() if not isinstance(v, str)), None
+    )
+    if problem:
+        raise damaged(problem)
+    unresolved = next((name for name in data["dependencies"] if name not in data["resolved"]), None)
+    if unresolved is not None:
+        raise damaged(f"it does not say which package {unresolved} is")
     packages = {}
-    for raw in data.get("package", []):
-        builds = [LockedBuild(b["target"], b.get("abi"), b["file"], b["sha256"], b.get("url", "")) for b in raw.get("builds", [])]
+    for number, raw in enumerate(data.get("package", []), start=1):
+        raw = raw if isinstance(raw, dict) else {}
+        label = repr(raw["key"]) if isinstance(raw.get("key"), str) else f"number {number}"
+        problem = _package_shape(raw)
+        if problem:
+            raise damaged(f"package {label} {problem}")
+        source = to.source(raw["source"])
+        local = to.path if source.startswith("file://") else str
+        builds = [LockedBuild(b["target"], b.get("abi"), local(b["file"]), b["sha256"], local(b.get("url", ""))) for b in raw["builds"]]
         p = LockedPackage(
-            key=raw["key"], name=raw["name"], version=raw["version"], source=raw["source"], kind=raw["kind"],
+            key=to.key(raw["key"]), name=raw["name"], version=raw["version"], source=source, kind=raw["kind"],
             tag=raw.get("tag", ""), commit=raw.get("commit", ""), index_sha256=raw.get("index_sha256", ""),
-            path=raw.get("path", ""), luau_files=list(raw.get("luau_files", [])),
-            dependencies=dict(raw.get("dependencies", {})), builds=builds,
+            path=local(raw.get("path", "")), luau_files=list(raw.get("luau_files", [])),
+            dependencies={k: to.key(v) for k, v in raw.get("dependencies", {}).items()}, builds=builds,
         )
+        problem = _unsafe(p)
+        if problem:
+            raise damaged(f"package {p.key!r} {problem}")
         packages[p.key] = p
-    lock = Lock(data.get("neoc", ""), data.get("abi", ""), dict(data.get("dependencies", {})), dict(data.get("resolved", {})), packages, dict(data.get("grants", {})))
+    resolved = {k: to.key(v) for k, v in data["resolved"].items()}
+    grants = {k: to.source(v) for k, v in data.get("grants", {}).items()}
+    lock = Lock(data["neoc"], data["abi"], dict(data["dependencies"]), resolved, packages, grants)
     for requirer, deps in lock.edges().items():
         for name, key in deps.items():
             if key not in packages:
@@ -204,10 +280,91 @@ def loads(text: str, where: str = FILE) -> Lock:
     return lock
 
 
+_LOCK_REQUIRED = {"neoc": str, "abi": str, "dependencies": dict, "resolved": dict}
+_LOCK_OPTIONAL = {"grants": dict, "package": list}
+_PACKAGE_REQUIRED = {"key": str, "name": str, "version": str, "source": str, "kind": str, "builds": list}
+_PACKAGE_OPTIONAL = {"tag": str, "commit": str, "index_sha256": str, "path": str, "luau_files": list, "dependencies": dict}
+_BUILD_REQUIRED = {"target": str, "file": str, "sha256": str}
+_BUILD_OPTIONAL = {"abi": str, "url": str}
+_TYPE_NAMES = {str: "string", list: "array", dict: "table"}
+
+
+def _shape(table: object, required: dict, optional: dict) -> str | None:
+    """What is wrong with the shape of one table of neoc.lock: a missing field, or a field of the wrong type."""
+    table = table if isinstance(table, dict) else {}
+    for field, kind in {**required, **optional}.items():
+        missing = field not in table
+        if (missing and field in required) or not (missing or isinstance(table[field], kind)):
+            return f"has no {field}" if missing else f"has a {field} that is not a {_TYPE_NAMES[kind]}"
+    return None
+
+
+def _is_key(value: object) -> bool:
+    """A package key: its name, version and source, separated by spaces."""
+    return isinstance(value, str) and len(value.split(" ", 2)) == 3
+
+
+def _package_shape(raw: dict) -> str | None:
+    problem = _shape(raw, _PACKAGE_REQUIRED, _PACKAGE_OPTIONAL)
+    if problem:
+        return problem
+    if not _is_key(raw["key"]):
+        return "has a key that is not a name, a version and a source"
+    needs = next((f"needs {k} as {v!r}, which is not a package" for k, v in raw.get("dependencies", {}).items() if not _is_key(v)), None)
+    return needs or next((f"has a build that {p}" for p in (_shape(b, _BUILD_REQUIRED, _BUILD_OPTIONAL) for b in raw["builds"]) if p), None)
+
+
+def _unsafe(p: LockedPackage) -> str | None:
+    """Why a package's names could reach outside the store or a shipped app, if they could."""
+    outside = next((f for f in p.luau_files if not safepath.is_relative_file(f)), None)
+    checks = [
+        (not safepath.is_module_name(p.name), f"is named {p.name!r}, which is not a module name"),
+        (outside is not None, f"lists the file {outside!r}, which is not a path inside the module"),
+        (any(not safepath.is_sha256(b.sha256) for b in p.builds), "has a build whose sha256 is not a sha256 checksum"),
+    ]
+    return next((message for failed, message in checks if failed), None)
+
+
+class _Portable:
+    """In memory a local module is ``file:///abs/path``; in neoc.lock it is ``file:rel/path`` from neoc.lock's folder."""
+
+    def __init__(self, base: str):
+        self.base = base
+
+    def path(self, path: str) -> str:
+        return posixpath.relpath(path, self.base) if posixpath.isabs(path) else path  # a shipped app's lib/… already is
+
+    def source(self, source: str) -> str:
+        return "file:" + self.path(source[len("file://"):]) if source.startswith("file://") else source
+
+    def key(self, key: str) -> str:
+        name, version, source = key.split(" ", 2)
+        return f"{name} {version} {self.source(source)}"
+
+
+class _Absolute(_Portable):
+    """The other way: ``file:rel/path`` from neoc.lock's folder back to ``file:///abs/path``. An absolute path (written
+    by an earlier neoc) is kept as it is."""
+
+    def path(self, written: str) -> str:
+        return posixpath.normpath(posixpath.join(self.base, written)) if written else written
+
+    def source(self, source: str) -> str:
+        return "file://" + self.path(source[len("file:"):]) if source.startswith("file:") and not source.startswith("file://") else source
+
+
 def read(directory: Path) -> Lock | None:
     path = directory / FILE
-    return loads(path.read_text(), str(path)) if path.is_file() else None
+    return loads(path.read_text(), str(path), str(directory)) if path.is_file() else None
 
 
 def write(directory: Path, lock: Lock) -> None:
-    (directory / FILE).write_text(dumps(lock))
+    """Write neoc.lock whole under a temporary name, then put it in place, so an interruption keeps the old one."""
+    text = dumps(lock, str(directory))
+    fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{FILE}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(safepath.ordinary(Path(temp)), directory / FILE)
+    finally:
+        Path(temp).unlink(missing_ok=True)

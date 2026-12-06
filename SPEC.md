@@ -61,12 +61,15 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | Anything installed can be required; two installed versions and no declaration is an error | `shared-dependencies.feature` |
 | Lua search order, hyphen rule, all-in-one searcher, dotted names; a module owns its name | `require.feature` |
 | `run` resolves again when `neoc.toml` changed, keeping locked versions; `--locked` refuses instead | `lockfile.feature` |
+| `neoc.toml` is edited in place by a TOML-aware editor (tomlkit here, `toml_edit` in the Rust port), keeping the comments, order and key spelling of everything it does not change (a replaced `allow` array loses comments written inside it); each edit is parsed again and must say exactly what was meant before it is saved | `add-a-module.feature`, `update-and-remove.feature` |
+| `neoc.lock` is checked whole when read (every table's fields and types, every key, resolved package, dependency and permission value, every dependency resolved) and written under a temporary name, then renamed | `lockfile.feature` |
 | Releases found by `v*` and `<module>-v*` tags; broken releases skipped with a note; yanking | `publishing.feature` |
 | Builds chosen by platform and module ABI | `platforms.feature` |
-| Mirrors, and checksums on every download | `mirrors-and-integrity.feature` |
-| `file:` modules are live; a published module cannot depend on a path | `local-modules.feature` |
-| Folder installs: one version per name, never overwrite unmanaged files, sidecar files | `folders.feature` |
-| `compile` and `bundle` freeze the tree | `shipping.feature` |
+| Mirrors, and checksums on every download; a locked package keeps its recorded commit and checksums through every other change, a release that moved or was rebuilt is refused until `neoc update <name>` accepts it, and fetching a locked build checks its tag still points at the locked commit | `mirrors-and-integrity.feature` |
+| `file:` modules are live; a published module cannot depend on a path. `neoc.lock` writes a local module's folder relative to the folder `neoc.lock` is in (`file:tools`, in `source`, `key`, `resolved`, `grants`, `path` and its builds' `file` and `url`), so a project moves or is checked out elsewhere with its local modules; an absolute path from an earlier lock is still read. The format number stays 1 on purpose: nothing has shipped that reads it, and this neoc reads both forms. A local dependency whose folder no longer matches `neoc.toml` makes the lock out of date | `local-modules.feature` |
+| Folder installs: one version per name, never overwrite or replace a file neoc did not install (whatever its name), sidecar files. A Luau module's folder is neoc's as a whole and holds only the module's Luau files (a local module's too, so nothing else from its folder, and nothing its lock leaves out); installing again replaces a library that is missing, changed or a link, and replaces a Luau module's whole folder when any of its Luau files is, and removes what the new version no longer has. A missing sidecar file is not put back: installing again refuses, because without it the files are not neoc's | `folders.feature` |
+| `compile` and `bundle` freeze the tree, taking local modules as they are on disk; they build beside the output and replace only an app neoc made (nothing in it but `neoc-app.toml`, `neoc.lock` and `lib/`), never through a link, once the new one is complete; what neoc writes gets ordinary permissions | `shipping.feature` |
+| Names and paths from an index, `neoc.lock` or a folder note must stay inside where neoc writes them, and may not use `.complete` (the store's mark of a finished folder, in any letter case) as a part; a local module's files under such a folder are left out; a release that breaks this is skipped with a note, a file that breaks it is damaged; deleting never follows a link | `untrusted-input.feature` |
 
 ## 4. Open questions found while building this
 
