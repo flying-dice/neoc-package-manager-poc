@@ -157,6 +157,39 @@ Feature: Say where a module comes from with a full source
     Then it fails saying "is not the release pinned by #sha256= (its neoc-release.json changed)"
     And there is no neoc.toml
 
+  Scenario Outline: Every module that pins an https folder has its pin checked, whichever is resolved first
+    Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds
+      | module    | kind | version |
+      | fast_hash | luau | 1.2.0   |
+    And github:acme/loose publishes
+      | tag    | module | kind | depends on                                              |
+      | v1.0.0 | loose  | luau | fast_hash=https://cdn.example.com/neoc/fast_hash/1.2.0/ |
+    And github:acme/strict publishes
+      | tag    | module | kind | depends on                                                                                     |
+      | v1.0.0 | strict | luau | fast_hash=https://cdn.example.com/neoc/fast_hash/1.2.0/#sha256=0000000000000000000000000000000000000000000000000000000000000000 |
+    And neoc.toml contains
+      """
+      [dependencies]
+      <first> = "github:acme/<first>#^1"
+      <second> = "github:acme/<second>#^1"
+      """
+    When I run "neoc install"
+    Then it fails saying "https://cdn.example.com/neoc/fast_hash/1.2.0/ is not the release pinned by #sha256= (its neoc-release.json changed)"
+
+    Examples:
+      | first  | second |
+      | loose  | strict |
+      | strict | loose  |
+
+  Scenario: Adding a pin to an https folder that is already a dependency checks the pin
+    Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds
+      | module    | kind | version |
+      | fast_hash | luau | 1.2.0   |
+    And I ran "neoc add https://cdn.example.com/neoc/fast_hash/1.2.0/"
+    When I run "neoc add https://cdn.example.com/neoc/fast_hash/1.2.0/#sha256=0000000000000000000000000000000000000000000000000000000000000000"
+    Then it fails saying "is not the release pinned by #sha256= (its neoc-release.json changed)"
+    And neoc.toml is unchanged
+
   Scenario: An https address with no neoc release there
     Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds
       | module    | kind | version |

@@ -198,7 +198,7 @@ def add(ctx: Context, text: str, module: str | None = None, yes: bool = False) -
                 f"{name} is already {existing_source}; a project has one module of each name",
                 fix=f"neoc remove {name} first if you mean to replace it",
             )
-    unchanged = existing is not None and spec.requirement is None
+    unchanged = existing is not None and spec.requirement is None and spec.index_sha256 in (None, specs.parse(existing).index_sha256)
     deps = dict(manifest.dependencies)
     deps[name] = existing if unchanged else spec.manifest_text()
     old = lockfile.read(Path(manifest.directory))

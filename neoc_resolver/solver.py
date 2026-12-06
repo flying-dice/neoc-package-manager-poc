@@ -133,26 +133,30 @@ class Solver:
         self.notes: list[str] = []
         self._offers: dict[tuple[str, str], Offer] = {}
         self._releases: dict[str, list[Release]] = {}
+        self._folders: dict[str, Release] = {}
         self._best: _Failure | None = None
 
     # --- reading sources ------------------------------------------------------------------------------------------
 
     def offer(self, dep: Dep, source: str) -> Offer:
-        cache_key = (source, dep.name)
-        if cache_key in self._offers:
-            return self._offers[cache_key]
         spec = dep.spec
-        if spec.kind == "forge":
-            if source not in self._releases:
-                self._releases[source] = self.network.releases(source)
-            offer = offer_from_releases(self._releases[source], dep.name)
-        elif spec.kind == "https":
-            release = self.network.folder(source)
+        if spec.kind == "https":  # every edge that pins the folder is checked, not only the first one read
+            if source not in self._folders:
+                self._folders[source] = self.network.folder(source)
+            release = self._folders[source]
             if spec.index_sha256 and release.index_sha256 != spec.index_sha256:
                 raise IntegrityError(
                     f"{source} is not the release pinned by #sha256= (its neoc-release.json changed)",
                     fix="check with the publisher; update the #sha256= only if the change is expected",
                 )
+        cache_key = (source, dep.name)
+        if cache_key in self._offers:
+            return self._offers[cache_key]
+        if spec.kind == "forge":
+            if source not in self._releases:
+                self._releases[source] = self.network.releases(source)
+            offer = offer_from_releases(self._releases[source], dep.name)
+        elif spec.kind == "https":
             offer = Offer(module_names=set(release.modules))
             module = release.modules.get(dep.name)
             if module is not None:
