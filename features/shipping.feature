@@ -209,3 +209,16 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
     When the app in "dist/app" requires "simd_json"
     Then it loads simd_json 0.1.5 from github:flying-dice/neoc-vnd-simd-json
 
+  Scenario Outline: A file added to a local module since it was locked is shipped with it
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    And the file "../tools/format.luau" exists
+    And I ran "<ship>"
+    When the app in "dist/app" requires "tools.format"
+    Then it loads the Luau file format.luau of tools dev
+
+    Examples:
+      | ship                                                       |
+      | neoc compile --target aarch64-apple-darwin --out dist/app  |
+      | neoc bundle --out dist/app                                 |
+

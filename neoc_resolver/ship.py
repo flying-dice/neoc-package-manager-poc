@@ -12,6 +12,7 @@ always copied in as it is at that moment, because its path means nothing on anot
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ from . import safepath
 from . import manifest as manifests
 from .errors import ShipError
 from .index import Host, library_ext
+from .network import local_module
 from .project import Context, _require_manifest, sync
 from .runtime import Tree, TreeModule
 from .store import Store
@@ -54,6 +56,16 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(installed.root / file, destination)
     return f"lib/{build.sha256}"
+
+
+def _live(ctx: Context, p: lockfile.LockedPackage) -> lockfile.LockedPackage:
+    """A local module as it is on disk now: its files and checksums, which may have changed since neoc.lock was
+    written, because a local module is live. Anything else is shipped as locked."""
+    if not p.is_local:
+        return p
+    module = local_module(p.path, p.name, ctx.host)
+    builds = [lockfile.LockedBuild(b.target, b.abi, b.file, b.sha256, b.file) for b in module.builds]
+    return dataclasses.replace(p, luau_files=list(module.luau_files), builds=builds)
 
 
 def _staging(out: Path, out_arg: str) -> Path:
@@ -99,6 +111,7 @@ def compile_app(ctx: Context, target: str, out_arg: str) -> None:
     with _building(out, out_arg) as staging:
         frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
         for key, p in lock.packages.items():
+            p = _live(ctx, p)
             build = p.build_for_target(target)
             assert build is not None
             if p.is_local:
@@ -120,6 +133,7 @@ def bundle_app(ctx: Context, out_arg: str, vendor: bool) -> None:
     with _building(out, out_arg) as staging:
         frozen = lockfile.Lock(lock.neoc, lock.abi, lock.dependencies, lock.resolved, {}, dict(lock.grants))
         for key, p in lock.packages.items():
+            p = _live(ctx, p)
             path = ""
             if p.is_local or vendor:
                 for build in p.builds:
