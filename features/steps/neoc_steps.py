@@ -261,6 +261,22 @@ def file_deleted(context, relative):
     _path(context, relative).unlink()
 
 
+@given('neoc.lock ends just before "{text}"')
+def lock_cut_before(context, text):
+    path = context.project / "neoc.lock"
+    content = path.read_text()
+    assert text in content, f"neoc.lock does not contain {text!r}"
+    path.write_text(content[: content.index(text)])
+
+
+@given('neoc.lock ends just after "{text}"')
+def lock_cut_after(context, text):
+    path = context.project / "neoc.lock"
+    content = path.read_text()
+    assert text in content, f"neoc.lock does not contain {text!r}"
+    path.write_text(content[: content.index(text) + len(text)] + "\n")
+
+
 @given('a native library "{file}" built for neoc {version} is in "{folder}"')
 def native_library(context, file, version, folder):
     path = _path(context, folder) / file

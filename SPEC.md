@@ -61,6 +61,7 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | Anything installed can be required; two installed versions and no declaration is an error | `shared-dependencies.feature` |
 | Lua search order, hyphen rule, all-in-one searcher, dotted names; a module owns its name | `require.feature` |
 | `run` resolves again when `neoc.toml` changed, keeping locked versions; `--locked` refuses instead | `lockfile.feature` |
+| `neoc.lock` is checked whole when read (every table's fields and types, every dependency resolved) and written under a temporary name, then renamed | `lockfile.feature` |
 | Releases found by `v*` and `<module>-v*` tags; broken releases skipped with a note; yanking | `publishing.feature` |
 | Builds chosen by platform and module ABI | `platforms.feature` |
 | Mirrors, and checksums on every download | `mirrors-and-integrity.feature` |

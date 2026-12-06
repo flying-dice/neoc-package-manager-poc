@@ -8,6 +8,8 @@ tree can be rebuilt without the network: that is what ``require`` searches and w
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +25,8 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 FILE = "neoc.lock"
+_UMASK = os.umask(0)
+os.umask(_UMASK)
 FORMAT = 1
 
 
@@ -186,8 +190,20 @@ def loads(text: str, where: str = FILE) -> Lock:
         raise LockError(f"{where} is damaged ({error})", fix="delete it and run neoc install to write it again") from None
     if data.get("version") != FORMAT:
         raise LockError(f"{where} is format {data.get('version')!r}, which this neoc does not read", fix="upgrade neoc, or delete it and run neoc install")
+    damaged = lambda problem: LockError(f"{where} is damaged: {problem}", fix="delete it and run neoc install")  # noqa: E731
+    problem = _shape(data, _LOCK_REQUIRED, _LOCK_OPTIONAL)
+    if problem:
+        raise damaged(f"it {problem}")
+    unresolved = next((name for name in data["dependencies"] if name not in data["resolved"]), None)
+    if unresolved is not None:
+        raise damaged(f"it does not say which package {unresolved} is")
     packages = {}
-    for raw in data.get("package", []):
+    for number, raw in enumerate(data.get("package", []), start=1):
+        raw = raw if isinstance(raw, dict) else {}
+        label = repr(raw["key"]) if isinstance(raw.get("key"), str) else f"number {number}"
+        problem = _package_shape(raw)
+        if problem:
+            raise damaged(f"package {label} {problem}")
         builds = [LockedBuild(b["target"], b.get("abi"), b["file"], b["sha256"], b.get("url", "")) for b in raw.get("builds", [])]
         p = LockedPackage(
             key=raw["key"], name=raw["name"], version=raw["version"], source=raw["source"], kind=raw["kind"],
@@ -197,7 +213,7 @@ def loads(text: str, where: str = FILE) -> Lock:
         )
         problem = _unsafe(p)
         if problem:
-            raise LockError(f"{where} is damaged: package {p.key!r} {problem}", fix="delete it and run neoc install")
+            raise damaged(f"package {p.key!r} {problem}")
         packages[p.key] = p
     lock = Lock(data.get("neoc", ""), data.get("abi", ""), dict(data.get("dependencies", {})), dict(data.get("resolved", {})), packages, dict(data.get("grants", {})))
     for requirer, deps in lock.edges().items():
@@ -205,6 +221,32 @@ def loads(text: str, where: str = FILE) -> Lock:
             if key not in packages:
                 raise LockError(f"{where} is damaged: {requirer} needs {name} as {key!r}, which it does not list", fix="delete it and run neoc install")
     return lock
+
+
+_LOCK_REQUIRED = {"neoc": str, "abi": str, "dependencies": dict, "resolved": dict}
+_LOCK_OPTIONAL = {"grants": dict, "package": list}
+_PACKAGE_REQUIRED = {"key": str, "name": str, "version": str, "source": str, "kind": str, "builds": list}
+_PACKAGE_OPTIONAL = {"tag": str, "commit": str, "index_sha256": str, "path": str, "luau_files": list, "dependencies": dict}
+_BUILD_REQUIRED = {"target": str, "file": str, "sha256": str}
+_BUILD_OPTIONAL = {"abi": str, "url": str}
+_TYPE_NAMES = {str: "string", list: "array", dict: "table"}
+
+
+def _shape(table: object, required: dict, optional: dict) -> str | None:
+    """What is wrong with the shape of one table of neoc.lock: a missing field, or a field of the wrong type."""
+    table = table if isinstance(table, dict) else {}
+    for field, kind in {**required, **optional}.items():
+        missing = field not in table
+        if (missing and field in required) or not (missing or isinstance(table[field], kind)):
+            return f"has no {field}" if missing else f"has a {field} that is not a {_TYPE_NAMES[kind]}"
+    return None
+
+
+def _package_shape(raw: dict) -> str | None:
+    problem = _shape(raw, _PACKAGE_REQUIRED, _PACKAGE_OPTIONAL)
+    if problem:
+        return problem
+    return next((f"has a build that {p}" for p in (_shape(b, _BUILD_REQUIRED, _BUILD_OPTIONAL) for b in raw["builds"]) if p), None)
 
 
 def _unsafe(p: LockedPackage) -> str | None:
@@ -224,4 +266,9 @@ def read(directory: Path) -> Lock | None:
 
 
 def write(directory: Path, lock: Lock) -> None:
-    (directory / FILE).write_text(dumps(lock))
+    """Write neoc.lock whole under a temporary name, then put it in place, so an interruption keeps the old one."""
+    fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{FILE}.")
+    with os.fdopen(fd, "w") as f:
+        f.write(dumps(lock))
+    os.chmod(temp, 0o666 & ~_UMASK)  # mkstemp makes it private; neoc.lock is an ordinary, committed file
+    os.replace(temp, directory / FILE)

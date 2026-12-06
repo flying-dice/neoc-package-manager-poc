@@ -210,6 +210,21 @@ Feature: Get exactly the same modules on every machine, every time
     When I run "neoc install"
     Then it fails saying "neoc.lock is damaged: (project) needs http_client as 'http_client 2.0.1 github:acme/http-client', which it does not list"
 
+  Scenario Outline: A neoc.lock that lost part of itself is damaged, not an empty tree
+    Given I ran "neoc add github:acme/http-client --yes"
+    And <damage>
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is damaged: <problem>"
+    And the fix is "delete it and run neoc install"
+
+    Examples:
+      | damage                                                                                         | problem                                                           |
+      | neoc.lock ends just before "[resolved]"                                                        | it has no resolved                                                |
+      | neoc.lock ends just after "[[package]]"                                                        | package number 1 has no key                                       |
+      | someone edited "neoc.lock", replacing "http_client = "http_client" with "other = "http_client" | it does not say which package http_client is                       |
+      | someone edited "neoc.lock", replacing "version = "2.0.1"" with "version = 201"               | package 'http_client 2.0.1 github:acme/http-client' has a version that is not a string |
+      | someone edited "neoc.lock", replacing "target = "any"" with "target = 1"                       | package 'http_client 2.0.1 github:acme/http-client' has a build that has a target that is not a string |
+
   Scenario: A command that needs a project says how to start one
     When I run "neoc install"
     Then it fails saying "there is no neoc.toml here or in any folder above"
