@@ -183,18 +183,23 @@ def _place_file(source: Path, destination: Path) -> None:
     """Copy a library into the folder under a temporary name, then put it in place (replacing a link, not its target)."""
     fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=".neoc-")
     os.close(fd)
-    shutil.copyfile(source, temp)
-    os.replace(temp, destination)
+    try:
+        shutil.copyfile(source, temp)
+        os.replace(safepath.ordinary(Path(temp)), destination)
+    finally:
+        Path(temp).unlink(missing_ok=True)
 
 
 def _place_tree(source: Path, destination: Path) -> None:
     """Copy a Luau module's folder in beside its old copy, swap them, then remove the old one."""
     holder = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".neoc-"))
-    shutil.copytree(source, holder / "new", ignore=shutil.ignore_patterns(".complete"))
-    if destination.exists() or destination.is_symlink():
-        os.rename(destination, holder / "old")
-    os.rename(holder / "new", destination)
-    shutil.rmtree(holder)
+    try:
+        shutil.copytree(source, holder / "new", ignore=shutil.ignore_patterns(".complete"))
+        if destination.exists() or destination.is_symlink():
+            os.rename(destination, holder / "old")
+        os.rename(holder / "new", destination)
+    finally:
+        shutil.rmtree(holder)
 
 
 def _delete(path: Path) -> None:

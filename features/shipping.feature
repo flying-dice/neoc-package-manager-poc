@@ -77,6 +77,13 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
     And the output mentions "note: my_mod is copied in from"
     And the output mentions "as it is now"
 
+  Scenario: A compiled app's neoc.lock points a local module at its copy inside the app
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    When I run "neoc compile --target aarch64-apple-darwin --out dist/app"
+    Then it succeeds
+    And "dist/app/neoc.lock" says tools's files are in the app's lib folder
+
   Scenario: A bundled app keeps its copy of a local module
     Given a Luau module tools with the files init.luau is in "../tools"
     And I ran "neoc add file:../tools"
@@ -126,6 +133,20 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
       | neoc compile --target aarch64-apple-darwin --out dist  |
       | neoc bundle --out dist                                 |
 
+  Scenario: Shipping into an app folder that also holds my files is refused
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    And the file "dist/app/notes.txt" exists
+    When I run "neoc compile --target aarch64-apple-darwin --out dist/app"
+    Then it fails saying "dist/app is not empty and is not a neoc app"
+    And the file "dist/app/notes.txt" is still there
+
+  Scenario: Shipping through a link is refused
+    Given the file "elsewhere/notes.txt" exists
+    And "dist" was replaced by a link to "elsewhere"
+    When I run "neoc bundle --out dist"
+    Then it fails saying "dist is a link; neoc does not ship an app through a link"
+    And the file "elsewhere/notes.txt" is still there
+
   Scenario: Shipping over a file is refused
     Given the file "dist" exists
     When I run "neoc bundle --out dist"
@@ -158,6 +179,16 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
       | command                                                   |
       | neoc compile --target aarch64-apple-darwin --out dist/app |
       | neoc bundle --out dist/app                                |
+
+  Scenario: Two local native modules whose libraries are the same bytes each ship their own library
+    Given a native library "libaa.dylib" built for neoc 0.2.0 is in "../aa"
+    And a native library "libbb.dylib" built for neoc 0.2.0 is in "../bb"
+    And I ran "neoc add file:../aa --yes"
+    And I ran "neoc add file:../bb --yes"
+    And I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    When the app in "dist/app" requires "bb"
+    Then it loads bb dev from file://
+    And the file it loads says "fake library"
 
   Scenario: Two local modules whose files join into the same bytes each ship their own files
     Given the file "../alpha/neoc.toml" contains
@@ -221,4 +252,17 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
       | ship                                                       |
       | neoc compile --target aarch64-apple-darwin --out dist/app  |
       | neoc bundle --out dist/app                                 |
+
+  Scenario: A shipped app can be read by everyone, like any folder neoc writes
+    When I run "neoc compile --target aarch64-apple-darwin --out dist/app"
+    Then it succeeds
+    And "dist/app" can be read by everyone
+
+  Scenario: Shipping a local module whose folder has gone says so
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    And the folder "../tools" was moved to "../tools-old"
+    When I run "neoc compile --target aarch64-apple-darwin --out dist/app"
+    Then it fails saying "tools's folder"
+    And the output does not mention "Compiled"
 

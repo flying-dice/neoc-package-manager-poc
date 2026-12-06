@@ -37,6 +37,7 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 APP_FILE = "neoc-app.toml"
+_APP_ENTRIES = {APP_FILE, "neoc.lock", "lib"}  # everything neoc puts in an app
 
 
 def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: lockfile.LockedBuild, target: str, out: Path) -> str:
@@ -44,9 +45,7 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
     store = Store(ctx.home)
     installed = store.install(package, build, ctx.network(manifest), target, [])
     folder = out / "lib" / build.sha256
-    if folder.is_dir():  # the same files are already in the app, for a module with identical contents
-        return f"lib/{build.sha256}"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)  # modules with identical contents share it; each adds its own files
     if package.kind == "native":
         assert installed.library is not None
         shutil.copyfile(installed.library, folder / f"neoc-{package.name}.{library_ext(target)}")
@@ -63,6 +62,8 @@ def _live(ctx: Context, p: lockfile.LockedPackage) -> lockfile.LockedPackage:
     written, because a local module is live. Anything else is shipped as locked."""
     if not p.is_local:
         return p
+    if not Path(p.path).is_dir():
+        raise ShipError(f"{p.name}'s folder {p.path} is gone", fix=f"put it back, or run `neoc remove {p.name}`")
     module = local_module(p.path, p.name, ctx.host)
     builds = [lockfile.LockedBuild(b.target, b.abi, b.file, b.sha256, b.file) for b in module.builds]
     return dataclasses.replace(p, luau_files=list(module.luau_files), builds=builds)
@@ -70,10 +71,13 @@ def _live(ctx: Context, p: lockfile.LockedPackage) -> lockfile.LockedPackage:
 
 def _staging(out: Path, out_arg: str) -> Path:
     """A new, empty folder beside ``out`` to build the app in. ``out`` must be absent, empty, or an app neoc made."""
-    if out.is_symlink() or (out.exists() and not out.is_dir()) or (out.is_dir() and any(out.iterdir()) and not (out / APP_FILE).is_file()):
+    if out.is_symlink():
+        raise ShipError(f"{out_arg} is a link; neoc does not ship an app through a link", fix="choose another --out")
+    is_app = (out / APP_FILE).is_file() and {p.name for p in out.iterdir()} <= _APP_ENTRIES
+    if (out.exists() and not out.is_dir()) or (out.is_dir() and any(out.iterdir()) and not is_app):
         raise ShipError(f"{out_arg} is not empty and is not a neoc app", fix="choose another --out, or empty it first")
     out.parent.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.building-"))
+    return safepath.ordinary(Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.building-")))
 
 
 def _publish(staging: Path, out: Path) -> None:

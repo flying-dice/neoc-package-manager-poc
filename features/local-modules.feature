@@ -146,3 +146,9 @@ Feature: Work on a module locally and use it live
     Then it fails saying "neoc.lock is out of date: neoc.toml's tools is file://"
     And the fix is "run neoc install without --locked, and commit the new neoc.lock"
 
+  Scenario: A local module with files in a hidden folder installs again from its lock
+    Given a Luau module tools with the files init.luau, .cache/x.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    When I run "neoc install --locked"
+    Then it succeeds
+

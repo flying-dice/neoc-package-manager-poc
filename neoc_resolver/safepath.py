@@ -7,6 +7,7 @@ skipped the first check still cannot escape.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path, PurePosixPath
 
@@ -24,11 +25,10 @@ def is_sha256(text: object) -> bool:
 
 
 def is_relative_file(text: object) -> bool:
-    """A path to a file below a folder, written with ``/``: no root, drive, ``..``, ``.``, empty or hidden part."""
+    """A path to a file below a folder, written with ``/``: no root, drive, ``..``, ``.`` or empty part."""
     if not isinstance(text, str) or not text or "\\" in text or ":" in text or "\x00" in text:
         return False
-    path = PurePosixPath(text)
-    return not path.is_absolute() and all(part not in ("", ".", "..") and not part.startswith(".") for part in text.split("/"))
+    return not PurePosixPath(text).is_absolute() and all(part not in ("", ".", "..") for part in text.split("/"))
 
 
 def is_entry_name(text: object) -> bool:
@@ -40,3 +40,17 @@ def inside(root: Path, relative: str) -> Path:
     """``root / relative``, after checking again that it stays below ``root``."""
     assert is_relative_file(relative), relative
     return root / relative
+
+
+def umask() -> int:
+    """This process's umask (read by setting it and putting it back; neoc is single-threaded)."""
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def ordinary(path: Path) -> Path:
+    """Give a file or folder made by ``tempfile`` (private: 0600 or 0700) the permissions any new file gets, before it
+    is put in place."""
+    os.chmod(path, (0o777 if path.is_dir() else 0o666) & ~umask())
+    return path

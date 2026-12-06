@@ -452,6 +452,13 @@ def every_run_succeeds(context):
     assert not failed, f"{len(failed)} of {len(context.results)} failed:" + "".join(_show(r) for r in failed[:2])
 
 
+@then("the store holds nothing half-written")
+def store_clean(context):
+    entries = sorted(p.name for p in (context.home / "store").iterdir())
+    stray = [e for e in entries if not re.fullmatch(r"[0-9a-f]{64}", e)]
+    assert not stray, f"the store holds {stray}"
+
+
 @then('running "{command}" again downloads nothing')
 def again_downloads_nothing(context, command):
     context.log.write_text("")
@@ -566,6 +573,12 @@ def lock_commit(context, name, commit):
 def lock_file_has_source(context, relative, name, source):
     found = [p["source"] for p in tomllib.loads(_path(context, relative).read_text()).get("package", []) if p["name"] == name]
     assert found == [source], f"{relative} has {name} from {found}"
+
+
+@then('"{relative}" says {name}\'s files are in the app\'s lib folder')
+def app_lock_path(context, relative, name):
+    package = next(p for p in tomllib.loads(_path(context, relative).read_text())["package"] if p["name"] == name)
+    assert re.fullmatch(r"lib/[0-9a-f]{64}", package.get("path", "")), f"{name}'s path is {package.get('path')!r}"
 
 
 @then("neoc.lock has builds of {name} for {targets}")
@@ -688,6 +701,14 @@ def no_file(context, relative):
 def folder_only(context, relative, names):
     have = sorted(p.name for p in _path(context, relative).iterdir())
     assert have == sorted(_split(names)), f"{relative} has {have}" + _show(_result(context))
+
+
+@then('"{relative}" can be read by everyone')
+def readable_by_everyone(context, relative):
+    path = _path(context, relative)
+    mode = path.stat().st_mode & 0o777
+    wanted = 0o555 if path.is_dir() else 0o444
+    assert mode & wanted == wanted, f"{relative} has mode {oct(mode)}" + _show(_result(context))
 
 
 @then('"{relative}" says {key} = "{value}"')

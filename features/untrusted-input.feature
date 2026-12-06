@@ -88,3 +88,20 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       neoc-tools.toml
       tools/init.luau
       """
+
+  Scenario Outline: A local module that names itself with a path is refused
+    Given the file "../tools/init.luau" exists
+    And the file "../tools/neoc.toml" contains
+      """
+      [module]
+      name = "../evil"
+      """
+    When I run "<command>"
+    Then it fails saying "names its module '../evil', which is not a module name"
+    And there is no file "evil"
+
+    Examples:
+      | command                                     |
+      | neoc add file:../tools                      |
+      | neoc module install file:../tools --into mods |
+

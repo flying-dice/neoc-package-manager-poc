@@ -117,6 +117,24 @@ Feature: Update, remove and inspect a project's modules
       """
     And neoc.lock records no permission for simd_json
 
+  Scenario: Adding a module again with a range that no longer needs a native helper removes the helper's permission
+    Given I ran "neoc add github:acme/http-client --yes"
+    And github:acme/http-client publishes
+      | tag    | module      | kind |
+      | v2.1.0 | http_client | luau |
+    When I run "neoc add github:acme/http-client#^2.1"
+    Then it succeeds
+    And the output says
+      """
+      Updated http_client 2.0.1 → 2.1.0 (github:acme/http-client#^2.1)
+      Removed the permission for simd_json (nothing needs it now)
+      """
+    And neoc.toml is
+      """
+      [dependencies]
+      http_client = "github:acme/http-client#^2.1"
+      """
+
   Scenario: Editing neoc.toml so a native module is no longer needed removes its permission on the next install
     Given github:acme/text-utils publishes
       | tag    | module     | kind |

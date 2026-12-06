@@ -78,7 +78,7 @@ class Store:
         """Write a build under a staging name of its own, then publish it whole. Several neoc processes can write the
         same build at once: the first to publish wins and the others discard their copy, which is the same bytes."""
         self.root.mkdir(parents=True, exist_ok=True)
-        temp = Path(tempfile.mkdtemp(dir=self.root, prefix=folder.name + ".partial-"))
+        temp = safepath.ordinary(Path(tempfile.mkdtemp(dir=self.root, prefix=folder.name + ".partial-")))
         try:
             if package.kind == "native":
                 (temp / f"neoc-{package.name}.{library_ext(target)}").write_bytes(data)

@@ -258,3 +258,9 @@ Feature: Keep modules in a folder on package.cpath, without a project
       neoc-tools.dylib
       neoc-tools.toml
       """
+
+  Scenario: A library installed into a folder can be read by everyone
+    When I run "neoc module install github:flying-dice/neoc-vnd-simd-json#=0.2.1 --into mods"
+    Then it succeeds
+    And "mods/neoc-simd_json.dylib" can be read by everyone
+

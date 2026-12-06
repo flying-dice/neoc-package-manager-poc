@@ -26,8 +26,6 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 FILE = "neoc.lock"
-_UMASK = os.umask(0)
-os.umask(_UMASK)
 FORMAT = 1
 
 
@@ -237,6 +235,12 @@ def loads(text: str, where: str, base: str) -> Lock:
     problem = _shape(data, _LOCK_REQUIRED, _LOCK_OPTIONAL)
     if problem:
         raise damaged(f"it {problem}")
+    problem = next((f"it resolves {k} to {v!r}, which is not a package" for k, v in data["resolved"].items() if not _is_key(v)), None)
+    problem = problem or next(
+        (f"it gives {k}'s permission to {v!r}, which is not a source" for k, v in data.get("grants", {}).items() if not isinstance(v, str)), None
+    )
+    if problem:
+        raise damaged(problem)
     unresolved = next((name for name in data["dependencies"] if name not in data["resolved"]), None)
     if unresolved is not None:
         raise damaged(f"it does not say which package {unresolved} is")
@@ -289,11 +293,19 @@ def _shape(table: object, required: dict, optional: dict) -> str | None:
     return None
 
 
+def _is_key(value: object) -> bool:
+    """A package key: its name, version and source, separated by spaces."""
+    return isinstance(value, str) and len(value.split(" ", 2)) == 3
+
+
 def _package_shape(raw: dict) -> str | None:
     problem = _shape(raw, _PACKAGE_REQUIRED, _PACKAGE_OPTIONAL)
     if problem:
         return problem
-    return next((f"has a build that {p}" for p in (_shape(b, _BUILD_REQUIRED, _BUILD_OPTIONAL) for b in raw["builds"]) if p), None)
+    if not _is_key(raw["key"]):
+        return "has a key that is not a name, a version and a source"
+    needs = next((f"needs {k} as {v!r}, which is not a package" for k, v in raw.get("dependencies", {}).items() if not _is_key(v)), None)
+    return needs or next((f"has a build that {p}" for p in (_shape(b, _BUILD_REQUIRED, _BUILD_OPTIONAL) for b in raw["builds"]) if p), None)
 
 
 def _unsafe(p: LockedPackage) -> str | None:
@@ -313,8 +325,8 @@ class _Portable:
     def __init__(self, base: str):
         self.base = base
 
-    def path(self, absolute: str) -> str:
-        return posixpath.relpath(absolute, self.base) if absolute else absolute
+    def path(self, path: str) -> str:
+        return posixpath.relpath(path, self.base) if posixpath.isabs(path) else path  # a shipped app's lib/… already is
 
     def source(self, source: str) -> str:
         return "file:" + self.path(source[len("file://"):]) if source.startswith("file://") else source
@@ -342,8 +354,11 @@ def read(directory: Path) -> Lock | None:
 
 def write(directory: Path, lock: Lock) -> None:
     """Write neoc.lock whole under a temporary name, then put it in place, so an interruption keeps the old one."""
+    text = dumps(lock, str(directory))
     fd, temp = tempfile.mkstemp(dir=directory, prefix=f".{FILE}.")
-    with os.fdopen(fd, "w") as f:
-        f.write(dumps(lock, str(directory)))
-    os.chmod(temp, 0o666 & ~_UMASK)  # mkstemp makes it private; neoc.lock is an ordinary, committed file
-    os.replace(temp, directory / FILE)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(safepath.ordinary(Path(temp)), directory / FILE)
+    finally:
+        Path(temp).unlink(missing_ok=True)

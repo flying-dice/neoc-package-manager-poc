@@ -241,6 +241,7 @@ def add(ctx: Context, text: str, module: str | None = None, yes: bool = False) -
     if allow != manifest.allow:
         manifests.set_allow(manifest, allow)
     manifest.save()
+    dropped = _drop_permissions(manifest, old, new)
     lockfile.write(Path(manifest.directory), new)
     previous = next((p for p in (old.packages.values() if old else []) if old and old.resolved.get(name) == p.key), None)
     if previous is not None and previous.version != chosen.display_version:
@@ -253,6 +254,8 @@ def add(ctx: Context, text: str, module: str | None = None, yes: bool = False) -
         p = new.packages[key]
         if key != chosen.key and (old is None or key not in old.packages):
             ctx.say(f"  └─ {p.name} {p.version} ({p.kind})  needed by {_needed_by(new, key)}")
+    for gone in sorted(dropped):
+        ctx.say(f"Removed the permission for {gone} (nothing needs it now)")
     for note in resolution.notes:
         ctx.say(f"note: {note}")
 

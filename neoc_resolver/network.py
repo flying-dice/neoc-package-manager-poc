@@ -259,14 +259,18 @@ def local_module_names(directory: str, host: Host) -> list[str]:
         raise SourceError(f"{directory} does not exist or is not a folder")
     manifest = root / "manifest.json"
     if manifest.is_file():
-        return [json.loads(manifest.read_text())["name"]]
-    names = sorted({_library_name(p.name, host) for p in root.iterdir() if _library_name(p.name, host)})
-    if (root / "init.luau").is_file():
+        names = [json.loads(manifest.read_text())["name"]]
+    else:
+        names = sorted({_library_name(p.name, host) for p in root.iterdir() if _library_name(p.name, host)})
+    if not manifest.is_file() and (root / "init.luau").is_file():
         project = _read_toml(root / "neoc.toml") if (root / "neoc.toml").is_file() else {}
         name = project.get("module", {}).get("name")
         if not name:
             raise SourceError(f"{directory} is a Luau module without a name", fix="add [module] name = \"…\" to its neoc.toml")
         names.append(name)
+    bad = next((n for n in names if not safepath.is_module_name(n)), None)
+    if bad is not None:
+        raise SourceError(f"{directory} names its module {bad!r}, which is not a module name", fix="name it as its code is required, such as tools")
     return names
 
 
