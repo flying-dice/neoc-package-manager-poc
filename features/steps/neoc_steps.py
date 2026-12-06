@@ -331,6 +331,20 @@ def in_folder(context, relative):
     context.cwd.mkdir(parents=True, exist_ok=True)
 
 
+@given('the folder "{relative}" was moved to "{target}"')
+def folder_moved(context, relative, target):
+    source, destination = _path(context, relative), context.project / target
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(destination)
+    if context.cwd == source or source in context.cwd.parents:
+        context.cwd = destination / context.cwd.relative_to(source)
+
+
+@given('neoc.toml points {name} at the absolute path of "{relative}"')
+def toml_absolute(context, name, relative):
+    (context.cwd / "neoc.toml").write_text(f'[dependencies]\n{name} = "file://{_path(context, relative)}"\n')
+
+
 @given("the store is empty")
 def empty_store(context):
     import shutil
@@ -525,7 +539,7 @@ def lock_versions(context, name, versions):
 
 @then('neoc.lock has {name} {version} from the folder "{relative}"')
 def lock_has_local(context, name, version, relative):
-    source = "file://" + str(_path(context, relative))
+    source = "file:" + os.path.relpath(_path(context, relative), context.project.resolve())
     found = [(p["name"], p["version"], p["source"]) for p in _lock(context).get("package", [])]
     assert (name, version, source) in found, f"neoc.lock has {found}"
 
@@ -546,6 +560,12 @@ def lock_lacks(context, name):
 def lock_commit(context, name, commit):
     package = next(p for p in _lock(context)["package"] if p["name"] == name)
     assert package.get("commit") == commit, f"{name} is at commit {package.get('commit')!r}"
+
+
+@then('"{relative}" says it has {name} from "{source}"')
+def lock_file_has_source(context, relative, name, source):
+    found = [p["source"] for p in tomllib.loads(_path(context, relative).read_text()).get("package", []) if p["name"] == name]
+    assert found == [source], f"{relative} has {name} from {found}"
 
 
 @then("neoc.lock has builds of {name} for {targets}")

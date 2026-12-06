@@ -81,7 +81,7 @@ def sync(ctx: Context, manifest: manifests.Manifest, locked: bool = False) -> lo
     directory = Path(manifest.directory)
     lock = lockfile.read(directory)
     if lock is not None:
-        reason = lock.stale_reason(manifest.dependencies, ctx.host)
+        reason = lock.stale_reason(manifest.dependencies, ctx.host, manifest.directory)
         if reason is None:
             return lock
         if locked:
