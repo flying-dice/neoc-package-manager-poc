@@ -47,6 +47,20 @@ Feature: Say where a module comes from with a full source
       | https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | 'https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000': a #sha256= pin is for https: folders | remove the #sha256= part |
       | https://gitlab.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | a #sha256= pin is for https: folders | remove the #sha256= part |
 
+  Scenario Outline: A source carrying credentials is refused without printing them
+    When I run "neoc add '<source>'"
+    Then it fails saying "<error>"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | source                                                     | error                                  |
+      | https://me:Secret-Marker-7@cdn.example.com/neoc/x/         | 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | https://Secret-Marker-7@cdn.example.com/neoc/x/            | contains credentials                   |
+      | github+https://Secret-Marker-7@github.example.com/acme/x   | contains credentials                   |
+      | git+https://me:Secret-Marker-7@github.com/acme/x           | is a git source                        |
+      | me:Secret-Marker-7@cdn.example.com/neoc/x/                 | unknown source type 'me:'              |
+      | https://cdn.example.com/neoc/x/?token=Secret-Marker-7      | 'https://cdn.example.com/neoc/x/?***' has a query string |
+
   Scenario Outline: A source that is malformed is refused
     When I run "neoc add '<source>'"
     Then it fails saying "<error>"

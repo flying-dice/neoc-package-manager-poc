@@ -509,6 +509,12 @@ def output_not_mentions(context, text):
     assert text not in result.out, f"did not expect {text!r} in the output" + _show(result)
 
 
+@then('nothing neoc printed shows "{text}"')
+def printed_nothing_of(context, text):
+    result = _result(context)
+    assert text not in result.out and text not in result.err, f"{text!r} was printed" + _show(result)
+
+
 @then("neoc.toml is")
 def toml_is(context):
     actual = (context.project / "neoc.toml").read_text()

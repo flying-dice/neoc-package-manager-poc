@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -128,7 +129,21 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
             ship.bundle_app(ctx, args.out, args.vendor)
         return 0, ctx.out, ""
     except NeocError as error:
-        return 1, ctx.out, f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else "")
+        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""))
+
+
+# what is written between a scheme's "//" and "@" (a token, or user:password), or user:password@ with no scheme
+_USERINFO = re.compile(r"(?<=//)[^\s/'\"@]+@|(?<![\w.:/-])[^\s/'\"@:]+:[^\s/'\"@]+@")
+
+
+# an address's query string, where a signed URL carries its token
+_QUERY = re.compile(r"(?<=[\w/])\?[^\s'\"#]+")
+
+
+def _redact(text: str) -> str:
+    """``text`` with credentials and query strings in addresses hidden, so a pasted token never reaches a terminal or
+    a CI log."""
+    return _QUERY.sub("?***", _USERINFO.sub("***@", text))
 
 
 def _require(ctx: project.Context, args) -> None:
