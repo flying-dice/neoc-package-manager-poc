@@ -174,7 +174,15 @@ Feature: Share one copy of a module across the tree, and two only when they are 
       | tag    | module | kind | depends on        |
       | v1.0.0 | sloppy | luau | helper=acme/helper |
     When I run "neoc add github:acme/sloppy"
-    Then it fails saying "sloppy 1.0.0 (github:acme/sloppy) has a broken dependency helper = 'acme/helper'"
+    Then it fails saying "sloppy 1.0.0 (github:acme/sloppy) has a broken dependency helper: 'acme/helper'"
+
+  Scenario: A module's dependency carrying credentials is reported without printing them
+    Given github:acme/sloppy publishes
+      | tag    | module | kind | depends on                                                |
+      | v1.0.0 | sloppy | luau | helper=https://me:Secret-Marker-7@cdn.example.com/neoc/x/ |
+    When I run "neoc add github:acme/sloppy"
+    Then it fails saying "has a broken dependency helper: 'https://***@cdn.example.com/neoc/x/' contains credentials"
+    And nothing neoc printed shows "Secret-Marker-7"
 
   Scenario: A module depending on a fixed https address is noted
     Given the https folder https://cdn.example.com/neoc/helper/1.0.0/ holds

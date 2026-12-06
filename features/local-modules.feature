@@ -219,9 +219,14 @@ Feature: Work on a module locally and use it live
     When I run "neoc add file:../nowhere"
     Then it fails saying "does not exist or is not a folder"
 
-  Scenario: A path with an "@" in it is shown as it is
-    When I run "neoc add file:../@acme/tools"
-    Then it fails saying "@acme/tools does not exist or is not a folder"
+  Scenario Outline: A path with an "@" in it is shown as it is
+    When I run "neoc add file:../<path>"
+    Then it fails saying "<path> does not exist or is not a folder"
+
+    Examples:
+      | path        |
+      | @acme/tools |
+      | a@b/tools   |
 
   Scenario: A published module cannot depend on a path on its author's machine
     Given github:acme/http-client publishes

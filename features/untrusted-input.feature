@@ -256,6 +256,17 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
     When I run "neoc install"
     Then it fails saying "neoc.lock is damaged: it is not a file neoc can read"
 
+  Scenario Outline: A file neoc reads that links to a device is refused, not read without end
+    Given neoc.toml holds main = "x.luau"
+    And "<file>" was replaced by a link to "/dev/zero"
+    When I run "<command>"
+    Then it fails saying "<file> is damaged: it is not a file neoc can read"
+
+    Examples:
+      | file                 | command               |
+      | neoc.lock            | neoc install          |
+      | mods/neoc-tools.toml | neoc module list mods |
+
   Scenario: A local path too long for the system is refused, not crashed on
     When I run "neoc add file:../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     Then it fails saying "File name too long"

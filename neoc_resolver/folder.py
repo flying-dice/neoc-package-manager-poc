@@ -63,11 +63,13 @@ def read_folder(folder: Path, label: str) -> tuple[dict[str, dict], list[str]]:
 
 def _read_note(side: Path) -> tuple[dict, str | None]:
     """A folder note's fields, and what is wrong with it if it is not what neoc wrote."""
+    if not side.is_file():  # a folder, a dead link, or a link to a device that would be read without end
+        return {}, "it is not a file neoc can read"
     try:
         data = tomllib.loads(side.read_text())
     except tomllib.TOMLDecodeError as error:
         return {}, f"it is not valid TOML ({error})"
-    except safepath.UNREADABLE as error:  # a folder, or a link to nothing, named like a note, among others
+    except safepath.UNREADABLE as error:
         return {}, safepath.why_unreadable(error)
     files = data.get("files")
     outside = next((f for f in files if not safepath.is_entry_name(f)), None) if isinstance(files, list) else None

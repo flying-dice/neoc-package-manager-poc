@@ -327,7 +327,7 @@ class Solver:
                 try:
                     child_spec = specs.parse(child_text)
                 except specs.SpecifierError as error:
-                    raise ResolutionError(f"{package.label} ({source}) has a broken dependency {child_name} = {child_text!r}: {error.message}") from None
+                    raise ResolutionError(f"{package.label} ({source}) has a broken dependency {child_name}: {error.message}") from None
                 children.append(Dep(child_name, child_spec, base, package.key, package.label))
             result = self._search(_State(chosen, edges, wants), rest + tuple(children))
             if result is not None:

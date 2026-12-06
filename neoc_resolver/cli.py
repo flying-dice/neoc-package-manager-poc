@@ -111,7 +111,8 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
     try:
         args = _parser().parse_args(argv)
     except _UsageError as error:
-        return 2, [], _redact(str(error), argv)
+        return 2, [], _redact(str(error), argv)  # which word was a source is unknown here: mask every one
+    sources = [args.source] if hasattr(args, "source") else []
     ctx = project.make_context(cwd, env, ask)
     ctx.echo = echo
     try:
@@ -142,17 +143,20 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
             ship.bundle_app(ctx, args.out, args.vendor)
         return 0, ctx.out, ""
     except NeocError as error:
-        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""), argv)
+        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""), sources)
     except OSError as error:  # what the system refused that no check above foresaw: a name too long, a full disk
         where = f": {error.filename}" if error.filename else ""
-        return 1, ctx.out, _redact(f"error: {error.strerror or error}{where}", argv)
+        return 1, ctx.out, _redact(f"error: {error.strerror or error}{where}", sources)
 
 
-def _redact(text: str, argv: list[str]) -> str:
-    """``text`` with any token, password or query string from the command line hidden, so a pasted secret never
-    reaches a terminal or a CI log (a source read from a file is hidden where it is parsed)."""
-    for word in argv:
-        text = specs.hide(text, word)
+def _redact(text: str, words: list[str]) -> str:
+    """``text`` with each of ``words`` masked (see ``specifier.mask``), so a token, password or query string typed
+    on the command line never reaches a terminal or a CI log. Only sources are passed once the command is known: a
+    module name such as simd_json@0.1.5 is not a secret and prints as typed."""
+    for word in words:
+        safe = specs.mask(word)
+        if safe != word:
+            text = text.replace(word, safe).replace(repr(word)[1:-1], repr(safe)[1:-1])
     return text
 
 

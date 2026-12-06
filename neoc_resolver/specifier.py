@@ -152,39 +152,51 @@ def _reject_unsupported(text: str) -> None:
             raise SpecifierError(f"{text!r} has '//' after {forge}:", fix=f"write {forge}:{text.split('://', 1)[1]}")
 
 
-def secrets_in(text: str) -> list[str]:
-    """What in ``text`` may be a secret, as it would be printed: what an address carries before its last "@" (a
-    token, or user:password, and its last part after a ":" or "/"), each followed by that "@", and its query string
-    with its "?". A message is made safe by replacing each of these, longest first."""
-    found: list[str] = []
-    start = text.find("://") + 3 if "://" in text else 0
-    at = text.rfind("@")
-    if at > start:
-        userinfo = text[start:at]
-        for part in {userinfo, re.split(r"[:/]", userinfo)[-1]}:
-            if part:
-                found += [part + "@", repr(part)[1:-1] + "@"]
-    if "?" in text:
-        query = text[text.index("?") : (text.index("#", text.index("?")) if "#" in text[text.index("?") :] else len(text))]
-        if len(query) > 1:
-            found += [query, repr(query)[1:-1]]
-    return sorted(set(found), key=len, reverse=True)
+_KNOWN_PREFIX = re.compile(r"\s*(?:(?:https?|github\+https?|gitlab\+https?|git\+[a-z]+|git|ssh)://|(?:github|gitlab):|git@)", re.I)
 
 
-def hide(message: str, text: str) -> str:
-    """``message`` with every secret ``text`` may carry replaced by ``***``, so it can be printed or logged."""
-    for secret in secrets_in(text):
-        message = message.replace(secret, "?***" if secret.startswith("?") else "***@")
-    return message
+def mask(text: str) -> str:
+    """``text`` with anything that may be a secret replaced by ``***``, so it is safe to print or log: what an
+    address carries before its last "@" (a token, or user:password), and its query string. Generous on purpose: a
+    path holding "@" is masked too, which costs only detail in a message. A ``file:`` path carries no secret."""
+    if text.strip().lower().startswith("file:"):
+        return text
+    hidden = [False] * len(text)
+    known = _KNOWN_PREFIX.match(text)
+    start = known.end() if known else 0  # an unknown "scheme" may itself be a token: hide it with the rest
+    at = text.rfind("@", start)  # a version range never holds "@", so one after a "#" is still in a password
+    fragment = text.find("#", max(at, start))
+    for i in range(start, max(at, start)):
+        hidden[i] = True
+    query = text.find("?", start, fragment if fragment >= 0 else len(text))
+    if query >= 0:
+        for i in range(query + 1, fragment if fragment >= 0 else len(text)):
+            hidden[i] = True
+    out: list[str] = []
+    for i, char in enumerate(text):
+        if not hidden[i]:
+            out.append(char)
+        elif i == 0 or not hidden[i - 1]:
+            out.append("***")
+    return "".join(out)
 
 
 def parse(text: str) -> Specifier:
     """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input; its
-    message never carries a token, password or query string from ``text``."""
+    message never carries a token, password or query string from ``text``: a refused source that may carry one is
+    explained from its masked form, so no message can quote what was hidden."""
     try:
         return _parse(text)
+    except SpecifierError:
+        safe = mask(text)
+        if safe == text:
+            raise
+    refusal = SpecifierError(f"{safe!r} carries credentials or a query string", fix="remove them; neoc never stores or sends a secret in a source")
+    try:
+        _parse(safe)  # refuses it too: the mask keeps the "@" or "?" before what it hid
     except SpecifierError as error:
-        raise SpecifierError(hide(error.message, text), fix=hide(error.fix, text) if error.fix else None) from None
+        refusal = error
+    raise refusal from None
 
 
 def _parse(text: str) -> Specifier:

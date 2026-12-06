@@ -74,7 +74,7 @@ def parse_mirrors(table: dict, where: str) -> list[Mirror]:
     mirrors = []
     for prefix, url in table.items():
         if not isinstance(url, str) or not url.startswith("https://"):
-            raise SpecifierError(f"{where}: the mirror for {prefix!r} must be an https:// address")
+            raise SpecifierError(f"{where}: the mirror for {specifier.mask(prefix)!r} must be an https:// address")
         if prefix.startswith("file:"):
             raise SpecifierError(f"{where}: file: sources are local and cannot be mirrored")
         canonical = prefix
@@ -84,7 +84,7 @@ def parse_mirrors(table: dict, where: str) -> list[Mirror]:
             try:
                 canonical = specifier.parse(prefix).source_id()
             except SpecifierError as error:
-                raise SpecifierError(f"{where}: mirror prefix {prefix!r}: {error.message}") from None
+                raise SpecifierError(f"{where}: mirror prefix {error.message}") from None
         mirrors.append(Mirror(canonical, url.rstrip("/") + "/"))
     return mirrors
 
@@ -112,6 +112,8 @@ class Network:
         return abis.get(neoc, f"neoc-module/1 luau/0.705 mlua/0.12.2+neoc{neoc}")
 
     def _source(self, source_id: str) -> tuple[dict, str]:
+        from .specifier import mask
+
         mirror = choose_mirror(self.mirrors, source_id)
         place = mirror.url if mirror else host_of(source_id)
         entry = self.world.get("sources", {}).get(source_id)
@@ -119,7 +121,7 @@ class Network:
             served = self.world.get("mirrors", {}).get(mirror.url, {})
             if mirror.url not in self.world.get("mirrors", {}) or source_id in served.get("missing", []) or entry is None:
                 raise SourceError(
-                    f"the mirror {mirror.url} has no copy of {source_id}",
+                    f"the mirror {mask(mirror.url)} has no copy of {source_id}",
                     fix=f"add it to the mirror, or remove the mirror for {mirror.prefix}",
                 )
             return entry, mirror.url

@@ -58,7 +58,7 @@ Feature: Say where a module comes from with a full source
       | https://Secret-Marker-7@cdn.example.com/neoc/x/            | contains credentials                   |
       | github+https://Secret-Marker-7@github.example.com/acme/x   | contains credentials                   |
       | git+https://me:Secret-Marker-7@github.com/acme/x           | is a git source                        |
-      | me:Secret-Marker-7@cdn.example.com/neoc/x/                 | unknown source type 'me:'              |
+      | me:Secret-Marker-7@cdn.example.com/neoc/x/                 | '***@cdn.example.com/neoc/x/' has no source type |
       | https://cdn.example.com/neoc/x/?token=Secret-Marker-7      | 'https://cdn.example.com/neoc/x/?***' has a query string |
       | https://me:p@Secret-Marker-7@cdn.example.com/neoc/x/       | contains credentials                   |
       | https://me:pa/Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/'  |
@@ -67,6 +67,18 @@ Feature: Say where a module comes from with a full source
       | Secret-Marker-7@cdn.example.com                            | has no source type                     |
       | me:Secret-Marker-7@cdn.example.com:8080                    | unknown source type                    |
       | https://cdn.example.com/neoc/x-?token=Secret-Marker-7      | has a query string                     |
+      | Secret-Marker-7:x@github.com/acme/x                        | '***@github.com/acme/x' has no source type |
+      | github:Secret-Marker-7:x@acme/x                            | 'github:***@acme/x'                    |
+      | Secret-Marker-7://x@cdn.example.com/neoc/x/                | '***@cdn.example.com/neoc/x/' has no source type |
+      | https://me:Secret-Marker-7?x@cdn.example.com/neoc/x/         | 'https://***' has no valid host        |
+      | https://cdn.example.com/neoc/x/?sig=Secret-Marker-7@x      | 'https://***' has no valid host        |
+      | me:Secret-Marker-7@cdn.example.com/x?r=https://y.example.com | '***@cdn.example.com/x?***' has no source type |
+      | https://me:Secret-Marker-7#x@cdn.example.com/neoc/x/#^1      | 'https://***@cdn.example.com/neoc/x/#^1' contains credentials |
+
+  Scenario: A source mixing both kinds of quote is refused without printing its credentials
+    When I run "neoc add https://me:Secret-Marker-7\'x@cdn.example.com/neoc/x\"y/"
+    Then it fails saying "contains credentials"
+    And nothing neoc printed shows "Secret-Marker-7"
 
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"

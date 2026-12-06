@@ -397,9 +397,11 @@ def read(directory: Path) -> Lock | None:
     path = directory / FILE
     if not (path.exists() or path.is_symlink()):
         return None
+    if not path.is_file():  # a folder, a dead link, or a link to a device that would be read without end
+        raise LockError(f"{path} is damaged: it is not a file neoc can read", fix="delete it and run neoc install")
     try:
         text = path.read_text()
-    except safepath.UNREADABLE as error:  # not text, or a folder or a dead link where neoc.lock should be
+    except safepath.UNREADABLE as error:  # not UTF-8 text
         raise LockError(f"{path} is damaged: {safepath.why_unreadable(error)}", fix="delete it and run neoc install") from None
     return loads(text, str(path), str(directory))
 

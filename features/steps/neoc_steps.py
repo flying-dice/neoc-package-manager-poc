@@ -57,6 +57,8 @@ def run_neoc(context, command: str, answer: str | None = None) -> Result:
         capture_output=True,
         text=True,
     )
+    for printed in (proc.stdout, proc.stderr):  # input never crashes neoc, whatever the command says after
+        assert "Traceback (most recent call last)" not in printed, f"neoc crashed on {command}:\n{printed}"
     return Result(proc.returncode, proc.stdout, proc.stderr)
 
 
@@ -268,6 +270,7 @@ def replaced_by_link(context, relative, target):
     import shutil
 
     path = context.project / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     else:

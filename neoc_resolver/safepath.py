@@ -57,9 +57,10 @@ def ordinary(path: Path) -> Path:
     return path
 
 
-# what reading and parsing a file someone else wrote can raise, besides the parser's own error: bytes that are not
-# UTF-8, nesting deep enough to exhaust the parser's recursion, or a path that is a folder, too long, or a dead link
-UNREADABLE = (UnicodeDecodeError, RecursionError, OSError)
+# what parsing a file someone else wrote can raise, besides the parser's own error: bytes that are not UTF-8, or
+# nesting deep enough to exhaust the parser's recursion. A path that is not a file is checked before it is read (a
+# link to a device would be read without end); what the system still refuses, the command reports as its error
+UNREADABLE = (UnicodeDecodeError, RecursionError)
 
 
 def why_unreadable(error: Exception) -> str:
@@ -68,6 +69,4 @@ def why_unreadable(error: Exception) -> str:
         return "it is not UTF-8 text"
     if isinstance(error, RecursionError):
         return "it is nested too deeply"
-    if isinstance(error, OSError):
-        return "it is not a file neoc can read"
     return str(error)

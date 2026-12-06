@@ -157,7 +157,7 @@ def bundle_app(ctx: Context, out_arg: str, vendor: bool) -> None:
 def _app_info(path: Path, app_arg: str) -> dict:
     """A shipped app's neoc-app.toml, refused with a reason when it is not what neoc wrote."""
     try:
-        info = tomllib.loads(path.read_text())
+        info = tomllib.loads(path.read_text()) if path.is_file() else {"kind": None}  # never a device's endless bytes
     except (tomllib.TOMLDecodeError, *safepath.UNREADABLE):
         info = {"kind": None}
     allow = info.get("allow", [])
