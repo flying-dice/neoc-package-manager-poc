@@ -63,6 +63,10 @@ Feature: Say where a module comes from with a full source
       | https://me:p@Secret-Marker-7@cdn.example.com/neoc/x/       | contains credentials                   |
       | https://me:pa/Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/'  |
       | Secret-Marker-7@cdn.example.com/neoc/x/                    | has no source type                     |
+      | https://me:pa Secret-Marker-7@cdn.example.com/neoc/x/      | contains credentials                   |
+      | Secret-Marker-7@cdn.example.com                            | has no source type                     |
+      | me:Secret-Marker-7@cdn.example.com:8080                    | unknown source type                    |
+      | https://cdn.example.com/neoc/x-?token=Secret-Marker-7      | has a query string                     |
 
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"

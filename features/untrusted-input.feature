@@ -236,3 +236,26 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | allow = 3                    | app/neoc-app.toml is damaged: its allow is not a list of module names  |
       | kind = [                     | app/neoc-app.toml is damaged: it does not say whether the app is compiled or a bundle |
       | kind = "bundle"              | app has no neoc.lock, so it is not a whole neoc app                    |
+
+  Scenario Outline: A file neoc reads that is nested too deeply is refused, not crashed on
+    Given the file "../tools/init.luau" exists
+    And the file "<file>" is nested 100000 levels deep
+    When I run "<command>"
+    Then it fails saying "<error>"
+
+    Examples:
+      | file                  | command                  | error                                               |
+      | neoc.toml             | neoc install             | neoc.toml is not valid TOML: it is nested too deeply |
+      | ../tools/neoc.toml    | neoc add file:../tools   | neoc.toml is not valid TOML: it is nested too deeply |
+      | ../tools/manifest.json | neoc add file:../tools  | manifest.json is not valid JSON: it is nested too deeply |
+      | mods/neoc-tools.toml  | neoc module list mods    | mods/neoc-tools.toml is damaged: it is nested too deeply |
+
+  Scenario: A folder where neoc.lock should be is refused, not crashed on
+    Given neoc.toml holds main = "x.luau"
+    And the file "neoc.lock/inside" exists
+    When I run "neoc install"
+    Then it fails saying "neoc.lock is damaged: it is not a file neoc can read"
+
+  Scenario: A local path too long for the system is refused, not crashed on
+    When I run "neoc add file:../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    Then it fails saying "File name too long"

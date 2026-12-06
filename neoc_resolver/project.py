@@ -11,6 +11,7 @@ from typing import Callable
 
 from . import lock as lockfile
 from . import manifest as manifests
+from . import safepath
 from . import specifier as specs
 from .errors import LockError, NeocError, ResolutionError, SourceError, SpecifierError
 from .index import Host
@@ -52,9 +53,8 @@ class Context:
         if config.is_file():
             try:
                 data = tomllib.loads(config.read_text())
-            except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-                why = "it is not UTF-8 text" if isinstance(error, UnicodeDecodeError) else str(error)
-                raise SourceError(f"{config} is not valid TOML: {why}") from None
+            except (tomllib.TOMLDecodeError, *safepath.UNREADABLE) as error:
+                raise SourceError(f"{config} is not valid TOML: {safepath.why_unreadable(error)}") from None
             found += parse_mirrors(data.get("mirrors", {}), str(config))
         return found
 

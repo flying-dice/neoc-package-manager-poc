@@ -248,13 +248,8 @@ class Network:
 def _read_toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text())
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
-        raise SourceError(f"{path} is not valid TOML: {_why(error)}") from None
-
-
-def _why(error: Exception) -> str:
-    """What is wrong with a file neoc cannot read as text."""
-    return "it is not UTF-8 text" if isinstance(error, UnicodeDecodeError) else str(error)
+    except (tomllib.TOMLDecodeError, *safepath.UNREADABLE) as error:
+        raise SourceError(f"{path} is not valid TOML: {safepath.why_unreadable(error)}") from None
 
 
 def _sources(value: object) -> bool:
@@ -285,8 +280,8 @@ def _manifest_of(root: Path) -> dict | None:
         return None
     try:
         data = json.loads(path.read_text())
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise SourceError(f"{path} is not valid JSON: {error}") from None
+    except (json.JSONDecodeError, *safepath.UNREADABLE) as error:
+        raise SourceError(f"{path} is not valid JSON: {safepath.why_unreadable(error)}") from None
     fields = data if isinstance(data, dict) else {}
     checks = [
         (not isinstance(data, dict), "it is not a JSON object"),

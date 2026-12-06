@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 from pathlib import Path
 
 from . import folder, project, ship
+from . import specifier as specs
 from .errors import NeocError
 from .runtime import DEFAULT_CPATH, DEFAULT_PATH, Env, require, search_paths
 from .solver import ROOT
@@ -111,7 +111,7 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
     try:
         args = _parser().parse_args(argv)
     except _UsageError as error:
-        return 2, [], _redact(str(error))
+        return 2, [], _redact(str(error), argv)
     ctx = project.make_context(cwd, env, ask)
     ctx.echo = echo
     try:
@@ -142,23 +142,18 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
             ship.bundle_app(ctx, args.out, args.vendor)
         return 0, ctx.out, ""
     except NeocError as error:
-        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""))
+        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""), argv)
+    except OSError as error:  # what the system refused that no check above foresaw: a name too long, a full disk
+        where = f": {error.filename}" if error.filename else ""
+        return 1, ctx.out, _redact(f"error: {error.strerror or error}{where}", argv)
 
 
-# a word holding an "@": everything before its last "@" may be a token or user:password, after a "scheme://" or,
-# with no scheme, when what follows the "@" is an address (it has a "/"), so "simd_json@0.1.5" is left alone
-_USERINFO = re.compile(
-    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s'\"]*@(?=[^\s'\"@]*(?:[\s'\"]|$))"
-    r"|(?<![^\s'\"])[^\s'\"]*@(?=[^\s'\"@]*/[^\s'\"@]*(?:[\s'\"]|$))"
-)
-# an address's query string, where a signed URL carries its token
-_QUERY = re.compile(r"(?<=[\w/])\?[^\s'\"#]+")
-
-
-def _redact(text: str) -> str:
-    """``text`` with credentials and query strings in addresses hidden, so a pasted token never reaches a terminal or
-    a CI log."""
-    return _QUERY.sub("?***", _USERINFO.sub(lambda m: (m["scheme"] or "") + "***@", text))
+def _redact(text: str, argv: list[str]) -> str:
+    """``text`` with any token, password or query string from the command line hidden, so a pasted secret never
+    reaches a terminal or a CI log (a source read from a file is hidden where it is parsed)."""
+    for word in argv:
+        text = specs.hide(text, word)
+    return text
 
 
 def _require(ctx: project.Context, args) -> None:

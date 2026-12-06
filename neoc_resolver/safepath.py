@@ -55,3 +55,19 @@ def ordinary(path: Path) -> Path:
     is put in place."""
     os.chmod(path, (0o777 if path.is_dir() else 0o666) & ~umask())
     return path
+
+
+# what reading and parsing a file someone else wrote can raise, besides the parser's own error: bytes that are not
+# UTF-8, nesting deep enough to exhaust the parser's recursion, or a path that is a folder, too long, or a dead link
+UNREADABLE = (UnicodeDecodeError, RecursionError, OSError)
+
+
+def why_unreadable(error: Exception) -> str:
+    """What is wrong with a file neoc could not read or parse, in words."""
+    if isinstance(error, UnicodeDecodeError):
+        return "it is not UTF-8 text"
+    if isinstance(error, RecursionError):
+        return "it is nested too deeply"
+    if isinstance(error, OSError):
+        return "it is not a file neoc can read"
+    return str(error)

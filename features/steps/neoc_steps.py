@@ -62,7 +62,7 @@ def run_neoc(context, command: str, answer: str | None = None) -> Result:
 
 def _snapshot(context):
     context.snapshot = {
-        name: (context.project / name).read_bytes() if (context.project / name).exists() else None
+        name: (context.project / name).read_bytes() if (context.project / name).is_file() else None
         for name in ("neoc.toml", "neoc.lock")
     }
     context.log.write_text("")
@@ -239,6 +239,13 @@ def not_utf8(context, relative):
     path = _path(context, relative)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"name = \"\xff\xfe\"\n")
+
+
+@given('the file "{relative}" is nested {depth:d} levels deep')
+def nested_file(context, relative, depth):
+    path = _path(context, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(("[" * depth + "]" * depth) if path.suffix == ".json" else f"a = {'[' * depth}{']' * depth}\n")
 
 
 @given('the file "{relative}" exists')
@@ -531,14 +538,14 @@ def toml_is(context):
 @then("neoc.toml is unchanged")
 def toml_unchanged(context):
     path = context.project / "neoc.toml"
-    now = path.read_bytes() if path.exists() else None
+    now = path.read_bytes() if path.is_file() else None
     assert now == context.snapshot.get("neoc.toml"), f"neoc.toml changed to:\n{now!r}"
 
 
 @then("neoc.lock is unchanged")
 def lock_unchanged(context):
     path = context.project / "neoc.lock"
-    now = path.read_bytes() if path.exists() else None
+    now = path.read_bytes() if path.is_file() else None
     assert now == context.snapshot.get("neoc.lock"), "neoc.lock changed"
 
 

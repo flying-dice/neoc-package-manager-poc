@@ -188,6 +188,21 @@ Feature: Work on a module locally and use it live
     Then it fails saying "simd_json's library ("
     And it fails saying "neoc-simd_json.dylib) has gone"
 
+  Scenario: A local module nothing needs any more may be broken
+    Given a Luau module zeta with the files init.luau is in "../zeta"
+    And a Luau module alpha with the files init.luau is in "../alpha"
+    And the module in "../zeta" depends on alpha = "file:../alpha"
+    And I ran "neoc add file:../zeta"
+    And the file "../zeta/neoc.toml" contains
+      """
+      [module]
+      name = "zeta"
+      """
+    And the file "../alpha/init.luau" was deleted
+    When I run "neoc install"
+    Then it succeeds
+    And neoc.lock does not have alpha
+
   Scenario: My code can require a local Luau module's files
     Given a Luau module tools with the files init.luau, fs.luau is in "../tools"
     And I ran "neoc add file:../tools"
@@ -203,6 +218,10 @@ Feature: Work on a module locally and use it live
   Scenario: A path that is not there
     When I run "neoc add file:../nowhere"
     Then it fails saying "does not exist or is not a folder"
+
+  Scenario: A path with an "@" in it is shown as it is
+    When I run "neoc add file:../@acme/tools"
+    Then it fails saying "@acme/tools does not exist or is not a folder"
 
   Scenario: A published module cannot depend on a path on its author's machine
     Given github:acme/http-client publishes

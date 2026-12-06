@@ -114,7 +114,20 @@ class Lock:
                 return f"neoc.toml's {name} is {spec.source_id(base)}, and neoc.lock has it at {locked}"
         if self.abi != host.abi:
             return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
-        return next(filter(None, (self._local_change(p, host) for _, p in sorted(self.packages.items()) if p.is_local)), None)
+        # a local module that is broken is reported only when nothing else changed: if another change means
+        # resolving again, the broken module may no longer be needed, and resolving says so if it still is
+        broken: list[SourceError] = []
+        for _, p in sorted(self.packages.items()):
+            try:
+                reason = self._local_change(p, host) if p.is_local else None
+            except SourceError as error:
+                broken.append(error)
+                continue
+            if reason:
+                return reason
+        if broken:
+            raise broken[0]
+        return None
 
     def _local_change(self, p: LockedPackage, host: Host) -> str | None:
         """How a local module's own dependencies no longer match what neoc.lock resolved for it, if they do not."""
@@ -259,8 +272,8 @@ def loads(text: str, where: str, base: str) -> Lock:
     to = _Absolute(base)
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise LockError(f"{where} is damaged ({error})", fix="delete it and run neoc install to write it again") from None
+    except (tomllib.TOMLDecodeError, RecursionError) as error:
+        raise LockError(f"{where} is damaged ({safepath.why_unreadable(error)})", fix="delete it and run neoc install to write it again") from None
     if data.get("version") != FORMAT:
         raise LockError(f"{where} is format {data.get('version')!r}, which this neoc does not read", fix="upgrade neoc, or delete it and run neoc install")
     damaged = lambda problem: LockError(f"{where} is damaged: {problem}", fix="delete it and run neoc install")  # noqa: E731
@@ -382,12 +395,12 @@ class _Absolute(_Portable):
 
 def read(directory: Path) -> Lock | None:
     path = directory / FILE
-    if not path.is_file():
+    if not (path.exists() or path.is_symlink()):
         return None
     try:
         text = path.read_text()
-    except UnicodeDecodeError:
-        raise LockError(f"{path} is damaged: it is not UTF-8 text", fix="delete it and run neoc install") from None
+    except safepath.UNREADABLE as error:  # not text, or a folder or a dead link where neoc.lock should be
+        raise LockError(f"{path} is damaged: {safepath.why_unreadable(error)}", fix="delete it and run neoc install") from None
     return loads(text, str(path), str(directory))
 
 

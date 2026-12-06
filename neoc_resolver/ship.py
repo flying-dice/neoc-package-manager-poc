@@ -158,7 +158,7 @@ def _app_info(path: Path, app_arg: str) -> dict:
     """A shipped app's neoc-app.toml, refused with a reason when it is not what neoc wrote."""
     try:
         info = tomllib.loads(path.read_text())
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    except (tomllib.TOMLDecodeError, *safepath.UNREADABLE):
         info = {"kind": None}
     allow = info.get("allow", [])
     checks = [

@@ -152,8 +152,42 @@ def _reject_unsupported(text: str) -> None:
             raise SpecifierError(f"{text!r} has '//' after {forge}:", fix=f"write {forge}:{text.split('://', 1)[1]}")
 
 
+def secrets_in(text: str) -> list[str]:
+    """What in ``text`` may be a secret, as it would be printed: what an address carries before its last "@" (a
+    token, or user:password, and its last part after a ":" or "/"), each followed by that "@", and its query string
+    with its "?". A message is made safe by replacing each of these, longest first."""
+    found: list[str] = []
+    start = text.find("://") + 3 if "://" in text else 0
+    at = text.rfind("@")
+    if at > start:
+        userinfo = text[start:at]
+        for part in {userinfo, re.split(r"[:/]", userinfo)[-1]}:
+            if part:
+                found += [part + "@", repr(part)[1:-1] + "@"]
+    if "?" in text:
+        query = text[text.index("?") : (text.index("#", text.index("?")) if "#" in text[text.index("?") :] else len(text))]
+        if len(query) > 1:
+            found += [query, repr(query)[1:-1]]
+    return sorted(set(found), key=len, reverse=True)
+
+
+def hide(message: str, text: str) -> str:
+    """``message`` with every secret ``text`` may carry replaced by ``***``, so it can be printed or logged."""
+    for secret in secrets_in(text):
+        message = message.replace(secret, "?***" if secret.startswith("?") else "***@")
+    return message
+
+
 def parse(text: str) -> Specifier:
-    """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input."""
+    """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input; its
+    message never carries a token, password or query string from ``text``."""
+    try:
+        return _parse(text)
+    except SpecifierError as error:
+        raise SpecifierError(hide(error.message, text), fix=hide(error.fix, text) if error.fix else None) from None
+
+
+def _parse(text: str) -> Specifier:
     raw = text
     text = text.strip()
     if text == "":

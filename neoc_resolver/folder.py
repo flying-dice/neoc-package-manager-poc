@@ -65,12 +65,10 @@ def _read_note(side: Path) -> tuple[dict, str | None]:
     """A folder note's fields, and what is wrong with it if it is not what neoc wrote."""
     try:
         data = tomllib.loads(side.read_text())
-    except UnicodeDecodeError:
-        return {}, "it is not UTF-8 text"
-    except OSError:  # a folder, or a link to nothing, named like a note
-        return {}, "it is not a file neoc can read"
     except tomllib.TOMLDecodeError as error:
         return {}, f"it is not valid TOML ({error})"
+    except safepath.UNREADABLE as error:  # a folder, or a link to nothing, named like a note, among others
+        return {}, safepath.why_unreadable(error)
     files = data.get("files")
     outside = next((f for f in files if not safepath.is_entry_name(f)), None) if isinstance(files, list) else None
     deps = data.get("dependencies")

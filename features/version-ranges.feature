@@ -97,6 +97,11 @@ Feature: Choose versions with Cargo's ranges
       | ^1.2.3-beta.01 | the prerelease part '01' has a leading zero |
       | 1 2       | is not a version comparator             |
       | > = 1     | is not a version comparator             |
+      | ^1, <2  | is not a version comparator             |
+      | ^ 1      | is not a version comparator             |
+      | ^١.٢      | is not a version comparator             |
+      | =*        | is not a version comparator             |
+      | ^1, x.x   | is not a version comparator             |
       | *, ^1     | is not a version comparator             |
       | 1.2.x-beta | has a prerelease or build after a wildcard |
       | ^18446744073709551616 | is larger than a version number can be |
