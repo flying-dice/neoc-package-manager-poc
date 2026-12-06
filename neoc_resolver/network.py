@@ -280,6 +280,16 @@ def _library_name(file_name: str, host: Host) -> str | None:
     return match[1] if match else None
 
 
+def local_library(directory: str, name: str, host: Host) -> Path | None:
+    """The library ``local_module`` would load for ``name`` from ``directory`` now, if there is one."""
+    root = Path(directory)
+    manifest = root / "manifest.json"
+    if manifest.is_file():
+        library = root / json.loads(manifest.read_text())["library"]
+        return library if library.is_file() else None
+    return next((p for p in sorted(root.iterdir()) if _library_name(p.name, host) == name), None)
+
+
 def local_dependencies(directory: str) -> dict[str, str]:
     """What the local module in ``directory`` says it needs, read the way ``local_module`` reads it."""
     root = Path(directory)

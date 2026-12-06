@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import safepath, tomlout
-from .errors import IntegrityError, LockError
+from .errors import IntegrityError, LockError, SourceError
 from .index import Host
 from .semver import Version
 from .solver import ROOT, Package, Resolution
@@ -114,15 +114,20 @@ class Lock:
                 return f"neoc.toml's {name} is {spec.source_id(base)}, and neoc.lock has it at {locked}"
         if self.abi != host.abi:
             return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
-        return next(filter(None, (self._local_change(p) for _, p in sorted(self.packages.items()) if p.is_local)), None)
+        return next(filter(None, (self._local_change(p, host) for _, p in sorted(self.packages.items()) if p.is_local)), None)
 
-    def _local_change(self, p: LockedPackage) -> str | None:
+    def _local_change(self, p: LockedPackage, host: Host) -> str | None:
         """How a local module's own dependencies no longer match what neoc.lock resolved for it, if they do not."""
         from . import specifier as specs
-        from .network import local_dependencies
+        from .network import local_dependencies, local_library
 
         if not Path(p.path).is_dir():
             return f"{p.name}'s folder {p.path} has gone"
+        gone = next((b.file for b in p.builds if p.kind == "native" and not Path(b.file).is_file()), None)
+        if gone is not None:
+            if local_library(p.path, p.name, host) is None:
+                raise SourceError(f"{p.name}'s library ({gone}) has gone", fix=f"rebuild it, or put a library for {p.name} in {p.path}")
+            return f"{p.name}'s library {gone} has gone"
         declared = local_dependencies(p.path)
         for name in sorted(set(declared) | set(p.dependencies)):
             if name not in declared:

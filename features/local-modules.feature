@@ -157,6 +157,37 @@ Feature: Work on a module locally and use it live
     And it fails saying "does not exist or is not a folder (needed by your project)"
     And the fix is "put it back, or change tools in the neoc.toml that names it"
 
+  Scenario: A local library that was renamed is found again
+    Given a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    And I ran "neoc add file:../my-mod/target/release --yes"
+    And the file "../my-mod/target/release/libmy_mod.dylib" was deleted
+    And a native library "neoc-my_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    When the project's code requires "my_mod"
+    Then it loads "../my-mod/target/release/neoc-my_mod.dylib"
+
+  Scenario: A local library that was deleted is reported, not loaded
+    Given a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    And I ran "neoc add file:../my-mod/target/release --yes"
+    And the file "../my-mod/target/release/libmy_mod.dylib" was deleted
+    When the project's code requires "my_mod"
+    Then it fails saying "my_mod's library ("
+    And it fails saying "libmy_mod.dylib) has gone"
+    And the fix is "rebuild it, or put a library for my_mod in"
+    When I run "neoc install --locked"
+    Then it fails saying "my_mod's library ("
+
+  Scenario: An unpacked release archive whose library was deleted is reported, not loaded
+    Given a native library "neoc-simd_json.dylib" built for neoc 0.2.0 is in "../vendor/simd_json"
+    And the file "../vendor/simd_json/manifest.json" contains
+      """
+      {"name": "simd_json", "version": "0.1.3", "target": "aarch64-apple-darwin", "library": "neoc-simd_json.dylib"}
+      """
+    And I ran "neoc add file:../vendor/simd_json --yes"
+    And the file "../vendor/simd_json/neoc-simd_json.dylib" was deleted
+    When the project's code requires "simd_json"
+    Then it fails saying "simd_json's library ("
+    And it fails saying "neoc-simd_json.dylib) has gone"
+
   Scenario: My code can require a local Luau module's files
     Given a Luau module tools with the files init.luau, fs.luau is in "../tools"
     And I ran "neoc add file:../tools"
