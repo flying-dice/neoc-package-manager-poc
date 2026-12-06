@@ -235,7 +235,8 @@ def loads(text: str, where: str, base: str) -> Lock:
     problem = _shape(data, _LOCK_REQUIRED, _LOCK_OPTIONAL)
     if problem:
         raise damaged(f"it {problem}")
-    problem = next((f"it resolves {k} to {v!r}, which is not a package" for k, v in data["resolved"].items() if not _is_key(v)), None)
+    problem = next((f"it asks for {k} as {v!r}, which is not a source" for k, v in data["dependencies"].items() if not isinstance(v, str)), None)
+    problem = problem or next((f"it resolves {k} to {v!r}, which is not a package" for k, v in data["resolved"].items() if not _is_key(v)), None)
     problem = problem or next(
         (f"it gives {k}'s permission to {v!r}, which is not a source" for k, v in data.get("grants", {}).items() if not isinstance(v, str)), None
     )

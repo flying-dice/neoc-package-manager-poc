@@ -21,6 +21,7 @@ def before_all(context):
     if not command:
         raise SystemExit("SPEC_NEOC is not set: run the spec with ./spec.sh (or SPEC_NEOC=\"python3 -m neoc_resolver\" behave)")
     context.neoc = shlex.split(command)
+    os.umask(0o022)  # neoc runs under the usual umask, so scenarios about file permissions mean the same everywhere
 
 
 def before_scenario(context, scenario):

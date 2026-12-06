@@ -198,8 +198,9 @@ def _place_tree(source: Path, destination: Path) -> None:
         if destination.exists() or destination.is_symlink():
             os.rename(destination, holder / "old")
         os.rename(holder / "new", destination)
+        shutil.rmtree(holder)  # only once the new copy is in place does the old one go
     finally:
-        shutil.rmtree(holder)
+        shutil.rmtree(holder / "new", ignore_errors=True)
 
 
 def _delete(path: Path) -> None:

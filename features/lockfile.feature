@@ -225,6 +225,7 @@ Feature: Get exactly the same modules on every machine, every time
       | someone edited "neoc.lock", replacing "version = "2.0.1"" with "version = 201"               | package 'http_client 2.0.1 github:acme/http-client' has a version that is not a string |
       | someone edited "neoc.lock", replacing "target = "any"" with "target = 1"                       | package 'http_client 2.0.1 github:acme/http-client' has a build that has a target that is not a string |
       | someone edited "neoc.lock", replacing "http_client = "http_client" with "http_client = 5 #"     | it resolves http_client to 5, which is not a package                |
+      | someone edited "neoc.lock", replacing "http_client = "github:" with "http_client = 5 #"         | it asks for http_client as 5, which is not a source                 |
       | someone edited "neoc.lock", replacing "simd_json = "github:" with "simd_json = 3 #""             | it gives simd_json's permission to 3, which is not a source         |
       | someone edited "neoc.lock", replacing "key = "http_client 2.0.1" with "key = "x" #"               | package 'x' has a key that is not a name, a version and a source    |
       | someone edited "neoc.lock", replacing "{ simd_json = "simd_json" with "{ simd_json = 3, x = "simd_json" | package 'http_client 2.0.1 github:acme/http-client' needs simd_json as 3, which is not a package |

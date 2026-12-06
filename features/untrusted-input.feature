@@ -22,6 +22,7 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | /tmp/escape.luau      |
       | lib/../../escape.luau |
       | C:/escape.luau        |
+      | .complete/x.luau      |
 
   Scenario: A release whose index names a module with a name Lua cannot require is skipped, with a note
     Given github:acme/tools publishes
@@ -51,6 +52,7 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | "init.luau"      | "../../../escape.luau" | lists the file '../../../escape.luau', which is not a path inside the module |
       | sha256 = "       | sha256 = "../../    | has a build whose sha256 is not a sha256 checksum            |
       | name = "tools"   | name = "../tools"   | is named '../tools', which is not a module name              |
+      | "init.luau"      | ".complete"         | lists the file '.complete', which is not a path inside the module |
 
   Scenario Outline: A folder note edited to reach outside the folder is refused, and nothing is deleted
     Given github:flying-dice/neoc-vnd-simd-json publishes
