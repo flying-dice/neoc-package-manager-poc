@@ -42,6 +42,8 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
     store = Store(ctx.home)
     installed = store.install(package, build, ctx.network(manifest), target, [])
     folder = out / "lib" / build.sha256
+    if folder.is_dir():  # the same files are already in the app, for a module with identical contents
+        return f"lib/{build.sha256}"
     folder.mkdir(parents=True)
     if package.kind == "native":
         assert installed.library is not None

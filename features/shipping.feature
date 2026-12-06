@@ -146,3 +146,47 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
       | neoc compile --target x86_64-unknown-linux-gnu --out dist/app   |
       | neoc bundle --out dist/app --vendor                             |
 
+  Scenario Outline: Two local modules with the same files both ship
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And a Luau module helpers with the same files as the one in "../tools" is in "../helpers"
+    And I ran "neoc add file:../tools"
+    And I ran "neoc add file:../helpers"
+    When I run "<command>"
+    Then it succeeds
+
+    Examples:
+      | command                                                   |
+      | neoc compile --target aarch64-apple-darwin --out dist/app |
+      | neoc bundle --out dist/app                                |
+
+  Scenario: Two local modules whose files join into the same bytes each ship their own files
+    Given the file "../alpha/neoc.toml" contains
+      """
+      [module]
+      name = "alpha"
+      """
+    And the file "../alpha/init.luau" contains
+      """
+      -- a
+      """
+    And the file "../alpha/util.luau" contains
+      """
+      b
+      """
+    And the file "../beta/neoc.toml" contains
+      """
+      [module]
+      name = "beta"
+      """
+    And the file "../beta/init.luau" contains
+      """
+      -- a
+      b
+      """
+    And I ran "neoc add file:../alpha"
+    And I ran "neoc add file:../beta"
+    And I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    When the app in "dist/app" requires "beta"
+    Then it loads the Luau file init.luau of beta dev
+    And the file it loads says "b"
+

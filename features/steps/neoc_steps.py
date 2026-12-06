@@ -301,6 +301,16 @@ def luau_module(context, name, files, folder):
     (root / "neoc.toml").write_text(f'[module]\nname = "{name}"\n')
 
 
+@given('a Luau module {name} with the same files as the one in "{other}" is in "{folder}"')
+def luau_module_copy(context, name, other, folder):
+    source, root = _path(context, other), _path(context, folder)
+    for file in source.rglob("*.luau"):
+        target = root / file.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
+    (root / "neoc.toml").write_text(f'[module]\nname = "{name}"\n')
+
+
 @given('the module in "{folder}" depends on {name} = "{source}"')
 def local_depends(context, folder, name, source):
     path = _path(context, folder) / "neoc.toml"
@@ -577,6 +587,15 @@ def loads_file(context, relative):
     assert result.code == 0, _show(result)
     match = re.search(r"loaded \S+: (\S+)", result.out)
     assert match and Path(match[1]).resolve() == _path(context, relative), f"expected {relative}" + _show(result)
+
+
+@then('the file it loads says "{text}"')
+def loaded_file_says(context, text):
+    result = _result(context)
+    match = re.search(r"loaded \S+: (\S+)", result.out)
+    assert match, _show(result)
+    content = Path(match[1]).read_text()
+    assert text in content, f"{match[1]} holds {content!r}" + _show(result)
 
 
 @then("its entry point is {symbol}")

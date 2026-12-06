@@ -34,6 +34,17 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def tree_sha256(root: Path, files: tuple[str, ...]) -> str:
+    """The checksum of a folder of files: each file's name and length go in with its bytes, so two folders match only
+    when they hold the same files with the same contents."""
+    digest = hashlib.sha256()
+    for name in files:
+        data = (root / name).read_bytes()
+        digest.update(f"{name}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def host_of(source_id: str) -> str:
     if source_id.startswith("github:"):
         return "github.com"
@@ -277,8 +288,7 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
         )
     if (root / "init.luau").is_file() and project.get("module", {}).get("name") == name:
         files = tuple(sorted(str(p.relative_to(root)) for p in root.rglob("*.luau")))
-        content = b"".join((root / f).read_bytes() for f in files)
-        return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), sha256(content)),), files, str(root))
+        return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), tree_sha256(root, files)),), files, str(root))
     ext = library_ext(host.target)
     matches = [p for p in root.iterdir() if _library_name(p.name, host) == name]
     if len(matches) > 1:
