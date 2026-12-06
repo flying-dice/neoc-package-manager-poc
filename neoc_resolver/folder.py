@@ -177,8 +177,15 @@ def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str, store
     if p.kind == "native":
         return _same_file(path) and sha256(path.read_bytes()) == sha
     return path.is_dir() and not path.is_symlink() and all(
-        _same_file(path / f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_files
+        _plain(path, f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_files
     )
+
+
+def _plain(root: Path, rel: str) -> bool:
+    """Whether ``root/rel`` is a plain file reached through no link (neither it nor a folder on the way is one)."""
+    parts = Path(rel).parts
+    steps = [root.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
+    return not any(step.is_symlink() for step in steps) and _same_file(steps[-1])
 
 
 def _same_file(path: Path) -> bool:

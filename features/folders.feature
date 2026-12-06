@@ -256,6 +256,22 @@ Feature: Keep modules in a folder on package.cpath, without a project
       """
     And the file "mods/http_client/util.luau" no longer says "edited by hand"
 
+  Scenario: Installing again replaces a module's folder that was swapped for a link, even with the same files behind it
+    Given github:acme/tools publishes
+      | tag    | module | kind | files                 |
+      | v1.0.0 | tools  | luau | init.luau, lib/a.luau |
+    And I ran "neoc module install github:acme/tools --into mods"
+    And the folder "mods/tools/lib" was moved to "shared/lib"
+    And "mods/tools/lib" was replaced by a link to "../../shared/lib"
+    When I run "neoc module install github:acme/tools --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired tools 1.0.0 → mods/tools
+      """
+    And "mods/tools/lib" is not a link
+    And the file "shared/lib/a.luau" is still there
+
   Scenario: A module that turns from Luau into native code leaves no Luau files to shadow its library
     Given github:acme/tools publishes
       | tag    | module | kind   |

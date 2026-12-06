@@ -701,7 +701,13 @@ def file_still_there(context, relative):
 @then('the file "{relative}" no longer says "{text}"')
 def file_no_longer_says(context, relative, text):
     content = _path(context, relative).read_text()
-    assert text not in content, f"{relative} still holds {content!r}" + _show(_result(context))
+    assert text not in content, f"{relative} still says {text!r}: {content!r}" + _show(_result(context))
+
+
+@then('"{relative}" is not a link')
+def not_a_link(context, relative):
+    path = context.project / relative
+    assert path.exists() and not path.is_symlink(), f"{relative} is a link or missing" + _show(_result(context))
 
 
 @then('there is no file "{relative}"')
