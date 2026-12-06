@@ -1,114 +1,152 @@
-# neoc modules: design and rationale
+# neoc packages: design and rationale
 
-The behaviour is specified in [`features/`](features). This document explains why it is that behaviour: what other
-ecosystems do well and badly, the choices made here, and the open questions the reference implementation turned up.
+The behaviour is specified in [`features/`](features). The people it serves and what they need are in
+[`STORIES.md`](STORIES.md). This document explains why the behaviour is what it is: the walls it is built against,
+the choices made, what was learned from other toolchains, and what is still open.
 
-## 1. What other package managers teach
+## 1. Walls
 
-| Ecosystem | Worth copying | Painful, so avoided here |
+These are fixed. An argument that needs one broken is out of order.
+
+1. **Luau's patterns trump Lua 5.x.** Where Luau has an established pattern, neoc follows it. Lua 5.x applies only
+   where Luau is silent, which today means native modules (`luaopen_<name>`).
+2. **Runtimes are walls; community toolchains are lessons.** What Luau and the runtimes built on it have converged
+   on (Roblox, Lune, Lute, Zune, the `luau` CLI, game engines that embed Luau) is accommodated as it is. luau-lsp,
+   StyLua, selene, darklua, Rojo, Wally and Pesde are studied and replaced, and their designs can be broken.
+3. **Toolchain first.** Someone on another Luau runtime can use neoc's package manager without neoc's runtime.
+   Everything an install produces resolves under Luau's own require.
+4. **neoc's own facts.** Every module is denied until granted. Native code is prebuilt, and its ABI string must match
+   exactly. Running never touches the network. The CLI and NeoCloud share loading and packaging.
+
+## 2. How Luau resolves a require
+
+Read from Luau's source (`Require/include/Luau/Require.h`, `Require/src/RequireNavigator.cpp`,
+`Config/src/Config.cpp`, `CLI/src/VfsNavigator.cpp`), and from the RFCs, all of them marked Implemented:
+
+- A require path must start with `./`, `../` or `@`. Anything else is an error: "require path must start with a
+  valid prefix: ./, ../, or @".
+- `./` and `../` are relative to the requiring module's parent. A module with children (a folder with
+  `init.luau`) is its folder, so inside `pkg/init.luau`, `./x` is `pkg`'s sibling and `@self/x` is `pkg/x`.
+- `@self` is the current module. Nothing overrides it.
+- For any other `@alias`, Luau climbs from the requirer's parent, reading the configuration file (`.luaurc`, or
+  `.config.luau`) at each level, until one defines that alias. So aliases are inherited one alias at a time. The climb
+  stops where the host says the root is.
+- On disk, `x` is `x.luau` or `x.lua`, or a folder `x` holding `init.luau` or `init.lua`. Two of these at once is an
+  error, as is a folder with both `.luaurc` and `.config.luau`.
+- A `.luaurc` also scopes `languageMode`, `lint`, `lintErrors`, `typeErrors` and `globals` to its folder.
+
+The Roblox engine supports `./`, `../`, `@self` and `@game`, but not yet custom aliases. See STORIES.md for the
+table and its sources.
+
+## 3. The design
+
+1. **The manifest is `neoc.json`**, the file neoc already reads for `main` and `allow`, extended with
+   `dependencies`, `target`, `runtimes` and `mirrors`. A dependency is one string holding its full source,
+   `"github:owner/repo#^1.2"`. Its key is the package's name. neoc edits the file in place and keeps the order of
+   its keys.
+2. **A package owns one name**, `[a-z0-9_]`. That name is the manifest key, the folder in `luau_packages/`, the alias
+   (`@json`), the native entry point (`luaopen_json`) and the grant. There is no aliasing to another name, because
+   `luaopen_` can't be renamed.
+3. **One version of each package in a project**, chosen by a backtracking resolver that picks the newest version
+   every requirer accepts and prefers what `neoc.lock` already has. When none fits, the error names each requirer and
+   its range. A second package claiming a name the tree already has is refused. Global names (one `luaopen_json`,
+   one `@json`) force this, and it is what pub, Bundler, uv and SwiftPM settled on.
+4. **The lock is `neoc.lock`.** It records every package's version, source, tag, commit and checksums for every
+   platform, its dependencies, and the grants. `run`, `bundle` and `compile` never write it and refuse a stale one.
+   `--locked` refuses instead of writing.
+5. **Packages are installed into `luau_packages/`**, git-ignored, as Pesde does. Each package is copied from the
+   content-addressed store into `luau_packages/<name>/`. Two `.luaurc` files make Luau's own climb do the rest:
+   - the project's `.luaurc` gets one alias per **direct** dependency, `"json": "./luau_packages/json"`;
+   - `luau_packages/.luaurc` gets one alias per package in the tree, `"json": "./json"`.
+
+   A package's file climbs to `luau_packages/` and finds every package. The project's own code climbs to the project
+   root and finds only what the project declared, so there are no phantom dependencies. neoc owns only the aliases it
+   wrote, and keeps every other key of the project's `.luaurc`. A user alias with a dependency's name is refused.
+6. **A package keeps its own `.luaurc`**, scoped to its folder by Luau: `languageMode`, lints, globals, and aliases
+   that point inside the package. Aliases that name its declared dependencies are removed from the installed copy, so
+   the climb reaches `luau_packages/.luaurc` and the tree's single version. An alias that points outside the package
+   and isn't a declared dependency is refused when the package is added.
+7. **The climb stops at the project root.** A `.luaurc` above the project never changes what a require means.
+8. **Targets.** A project names one target. A target is a profile: the host aliases its runtime provides, whether its
+   runtime reads `.luaurc` aliases, and whether it loads native code. neoc ships five:
+
+   | Target | Host aliases | Runtime reads aliases | Native code |
+   |---|---|---|---|
+   | `luau` | none | yes | no |
+   | `lune` | `@lune` | yes | no |
+   | `lute` | `@lute`, `@std` | yes | no |
+   | `roblox` | `@game` | no | no |
+   | `neoc` | `@std`, `@lib`, `@vnd` | yes | yes |
+
+   A project can define more in `runtimes`. Each release lists the targets it supports. A release that supports
+   `luau` works on every target. The resolver skips a release without the project's target and says why when that
+   leaves nothing.
+9. **Native modules are dependencies**, prebuilt per platform and neoc ABI, and locked with their checksums. Only the
+   `neoc` target accepts them. A native package ships a typed `.luau` stub, `init.luau`, which editors and other
+   tools read, beside its library. neoc's runtime loads the library through `luaopen_<name>` when the lock has a build
+   for this machine.
+10. **Consent at `add`, enforcement at run.** `neoc add` and `neoc update` ask once, listing every native module and
+    every capability (`@std/net`, say) the new tree brings, with who needs it. The answer is recorded as a grant bound
+    to the package's source. A new version that asks for more is held until it is accepted. Every target gets the
+    prompt. Only neoc's runtime enforces it.
+11. **`neoc check`** reads the project's `.luau` and `.lua` files and resolves every literal require under the
+    target's rules. It reports each one that fails, with its file and line and the fix: an unprefixed path, a host
+    alias the target lacks, a dependency that isn't declared.
+12. **`neoc build`**, for a target whose runtime doesn't read aliases (`roblox`), writes a copy of the project and its
+    packages with every `@<package>` require rewritten to a relative path. The output uses only `./`, `../`, `@self`
+    and the target's host aliases.
+13. **`neoc publish --dry-run <folder>`** checks a package before release. It refuses `x.lua` beside `x.luau`, an
+    unprefixed require, an alias that leaves the package and isn't a declared dependency, native code with any target
+    but `neoc`, and a host alias that a claimed target lacks.
+14. **What is kept from the first POC**: full-URI sources (`github:`, `gitlab:`, `https:`, `file:`), Cargo range
+    syntax, releases read from forge tags with `neoc-release.json`, builds chosen by platform and ABI, yanking,
+    mirrors and checksums, live `file:` modules, `compile` and `bundle`, and the hardening against untrusted input.
+15. **What is dropped**:
+    - Lua's searchers (`package.path`, `package.cpath`, `LUA_PATH`, the all-in-one searcher and the hyphen rule),
+      because Luau replaced them with require-by-string.
+    - Coexisting major versions and `require --from`, because a project has one version per name.
+    - Folder installs (`neoc module install --into`, `neoc init --from`), which existed for `package.cpath`.
+    - `neoc.toml`, because `neoc.json` already exists.
+
+## 4. What other toolchains taught
+
+| Toolchain | Taken | Left |
 |---|---|---|
-| **Lua / LuaRocks** | `package.path` / `package.cpath` templates: a module is found by trying `?` patterns, so a folder of files *is* a module set. Simple, and every Lua developer knows it. | No lock by default, C modules compiled on the user's machine at install time (a compiler and headers everywhere), trees per Lua version that are easy to mix up. |
-| **npm** | One command adds a dependency and its whole tree. | Flat global names (typosquatting, dependency confusion). Install scripts run arbitrary code. Hoisting lets code require things it never declared ("phantom dependencies"), and `node_modules` copies everything into every project. |
-| **pnpm** | One content-addressed store shared by every project. | Symlink farms that some tools and filesystems handle badly. |
-| **Yarn Plug'n'Play** | No `node_modules` at all: the resolver reads a map of who-gets-what. | Tools that expect files on disk (editors, bundlers) need shims. |
-| **Cargo** | Semver ranges with a safe default (`1.2` means `^1.2`). Compatible versions unify, incompatible majors coexist. A lockfile, and yanked versions still usable from an existing lock. | `build.rs` runs code at build time, so native code is built on the user's machine. |
-| **Go modules** | Module identity is a URL (no registry to squat). Mirrors (`GOPROXY`) and checksums (`go.sum`) separate *where bytes come from* from *what they must be*. | Minimal version selection needs every old version to be usable, which prebuilt native code breaks. Major versions live in import paths (`/v2`), so upgrading means editing code. |
-| **pip / uv** | Prebuilt binaries tagged by platform (wheels, manylinux). uv's lockfile covers every platform at once. | Source packages that build at install. Historically no lockfile. |
-| **Bundler** | A lockfile everyone commits. | A lock records only the platforms someone remembered to add. |
-| **Deno** | Permissions as a first-class idea. URLs as identity. | URLs scattered through source code led to version sprawl, and then to import maps, `deno.json` and a registry to tame it. |
+| **Pesde** | Targets per package (`luau`, `lune`, `roblox`); a `luau_packages/` folder; aliases through `.luaurc` | `@pkg/<name>` under one alias, which splits the require name from the package name |
+| **Wally** | One manifest and lock for Roblox projects | A `Packages/` tree of linker files that only Rojo understands |
+| **Rojo** | Files to instances: a folder with `init.luau` becomes a ModuleScript with children | A separate sync tool and project file. `neoc build` writes what the target needs |
+| **darklua** | Rewriting aliased requires to relative paths for Roblox; `excludes` for host modules | Reading only the nearest `.luaurc`, unlike Luau's per-alias climb; `path` mode silently preferring `.luau` over `.lua` |
+| **luau-lsp** | Builds on Luau's Config and Require libraries, so it agrees with the runtimes | `.d.luau` only through an editor setting |
+| **Lune** | Typed stubs behind a host alias (`@lune`) for the host's API | |
+| **Cargo, uv, pub, SwiftPM** | Manifest plus lock; one version per name with explained conflicts (pub, uv, SwiftPM); prebuilt binaries tagged by platform (wheels) | `build.rs` and compiling at install |
+| **Go** | Mirrors that change where bytes come from, never what they are; checksums | Minimal version selection, because old versions lack builds for the current ABI |
+| **npm, pnpm** | A content-addressed store (pnpm) | Hoisting and phantom dependencies; install scripts |
 
-## 2. The middle path for neoc
-
-Each choice takes the workable part of one of the above and leaves out the painful part:
-
-1. **Identity is a full URI, written only in `neoc.toml`** (Go, Deno). `github:` and `gitlab:` sources read
-   Releases, `https:` points at a folder of release files, and `file:` is local and live. There are no bare names
-   until there is a catalogue, so no name can be squatted or confused. URIs never appear in code: code requires by
-   name, as in Lua.
-2. **The require name is the name the module exports** (`luaopen_<name>`), and it is the dependency's key in
-   `neoc.toml`. Lua's own rule decides the name, so there is nothing to alias and nothing to get out of step.
-3. **Prebuilt binaries only, tagged by platform and module ABI** (wheels). Nothing is compiled or run at install
-   time. A release can carry builds for several neoc versions.
-4. **Cargo's resolution rule.** Compatible ranges share one version; incompatible ones get a copy each, and each
-   requirer gets its own. The solver picks the newest version that fits, preferring what the lockfile already has.
-   Not minimal version selection: every neoc release that changes the module ABI makes old builds unloadable, so
-   "the minimum version" is often one with no build for this neoc.
-5. **A lockfile that covers every platform** (uv). It also records the tag, the commit (a moved tag is noticed) and
-   every build's checksum, and is enough on its own to rebuild the tree with no network access.
-6. **One content-addressed store, and no per-project folder and no symlinks** (pnpm's store, Yarn PnP's map).
-   `require` reads the tree from the lockfile.
-7. **`require` is Lua's, with the tree as one more searcher in front.** The order is built-ins, then the caller's
-   dependencies, then `package.path`, `package.cpath` and the all-in-one searcher, exactly as in Lua. Each
-   dependency is a folder searched like a template whose `?` is the rest of the name. Without a project, or for a
-   folder of modules, it is plain Lua. That one rule serves the game developer filling `package.cpath` and the web
-   developer with a dependency tree.
-8. **Mirrors change where bytes come from, never what they are** (`GOPROXY` plus `go.sum`). Identity, permissions and
-   the lockfile are unchanged; a mismatched checksum is a hard error, and there is no silent fallback.
-9. **Permissions are bound to sources** (Deno, tightened). `neoc add` asks once about every native module it brings
-   in. The grant records the source, so pointing a name at different code asks again.
-10. **A shipped app carries its frozen tree.** `compile` (one platform, offline) and `bundle` (every platform, fetched
-    and checked, or `--vendor` for offline) run with no `neoc.toml`. A folder install is the Lua-native way out of
-    a project, and `init --from` is the way back in.
-
-## 3. Decisions, and the scenarios that hold them
+## 5. Decisions, and the scenarios that hold them
 
 | Decision | Where it is specified |
 |---|---|
-| Full URIs only. Six forms, a closed list, one canonical spelling per place. | `sources.feature` |
-| Cargo range syntax and semantics, including prereleases, matched as Rust's `semver` 1.0 matches them: each comparator compares a version with the parts written, so no comparator lets a prerelease past another's major. Parsing follows the same crate: an ASCII space may stand around a comparator and after its operator and nowhere else (`1 2` and `> = 1` are refused), a whole-version wildcard (`*`) must be the whole range, nothing follows a wildcard, numbers are ASCII digits that fit in 64 bits, and at most 32 comparators. One deliberate difference: an operator with a wildcard (`>=1.*`) is refused with the Cargo spelling, where Rust accepts it | `version-ranges.feature` |
-| `add` grants permission after one prompt listing every native module, with who needs it | `add-a-module.feature`, `permissions.feature` |
-| Compatible ranges unify, incompatible ones coexist, each module gets its own | `shared-dependencies.feature` |
-| Anything installed can be required; two installed versions and no declaration is an error | `shared-dependencies.feature` |
-| Lua search order, hyphen rule, all-in-one searcher, dotted names; a module owns its name | `require.feature` |
-| `run` resolves again when `neoc.toml` changed, keeping locked versions; `--locked` refuses instead | `lockfile.feature` |
-| `neoc.toml` is edited in place by a TOML-aware editor (tomlkit here, `toml_edit` in the Rust port), keeping the comments, order and key spelling of everything it does not change (a replaced `allow` array loses comments written inside it); each edit is parsed again and must say exactly what was meant before it is saved | `add-a-module.feature`, `update-and-remove.feature` |
-| `neoc.lock` is checked whole when read (every table's fields and types, every key, resolved package, dependency and permission value, every dependency resolved) and written under a temporary name, then renamed | `lockfile.feature` |
-| Releases found by `v*` and `<module>-v*` tags; broken releases skipped with a note; yanking. `neoc add` and `neoc module install` offer only the modules of releases the solver can use, and a source with none says so | `publishing.feature`, `add-a-module.feature` |
-| Builds chosen by platform and module ABI | `platforms.feature` |
-| Mirrors, and checksums on every download; a locked package keeps its recorded commit and checksums through every other change, a release that moved or was rebuilt is refused until `neoc update <name>` accepts it, and fetching a locked build checks its tag still points at the locked commit | `mirrors-and-integrity.feature` |
-| `file:` modules are live; a published module cannot depend on a path. `neoc.lock` writes a local module's folder relative to the folder `neoc.lock` is in (`file:tools`, in `source`, `key`, `resolved`, `grants`, `path` and its builds' `file` and `url`), so a project moves or is checked out elsewhere with its local modules; an absolute path from an earlier lock is still read. The format number stays 1 on purpose: nothing has shipped that reads it, and this neoc reads both forms. A local dependency whose folder no longer matches `neoc.toml` makes the lock out of date, and so does a local module whose own dependencies no longer match what the lock resolved for it (one added or dropped, another source, or a range its locked version no longer meets) or whose folder has gone, or whose library has gone; a local Luau module that no longer loads (its `init.luau` or name gone) is refused by name, but only when nothing else changed, so a broken module nothing needs any more never blocks resolving; neoc then resolves again (finding a renamed library; a library gone with nothing in its place is refused by name, never reported as loaded), keeping locked versions, and `--locked` refuses. No lock field is added: the lock already records what each dependency resolved to | `local-modules.feature` |
-| Folder installs: one version per name, never overwrite or replace a file neoc did not install (whatever its name), sidecar files. A Luau module's folder is neoc's as a whole and holds only the module's Luau files (a local module's too, so nothing else from its folder, and nothing its lock leaves out); installing again replaces a library that is missing, changed or a link, and replaces a Luau module's whole folder when any of its Luau files is, and removes what the new version no longer has. A missing sidecar file is not put back: installing again refuses, because without it the files are not neoc's | `folders.feature` |
-| `compile` and `bundle` freeze the tree, taking local modules as they are on disk; they build beside the output and replace only an app neoc made (nothing in it but `neoc-app.toml`, `neoc.lock` and `lib/`), never through a link, once the new one is complete; what neoc writes gets ordinary permissions | `shipping.feature` |
-| Names and paths from an index, `neoc.lock` or a folder note must stay inside where neoc writes them, and may not use `.complete` (the store's mark of a finished folder, in any letter case) as a part; a local module's files under such a folder are left out, while a link in a local module (to a file or a folder, or dangling) and a Luau file whose name holds `:` or `\` are refused, never followed or silently dropped; a local module's `manifest.json` and `neoc.toml`, and a folder note, are checked whole (every field neoc reads, and its type) and refused as damaged rather than crashed on; a release that breaks this is skipped with a note, a file that breaks it is damaged; deleting never follows a link. An error, including a mistyped command line, never prints the credentials or query string of a source or a mirror: a refused source is masked (everything after its scheme up to its last `@`, and its query string, become `***`) and the refusal is worked out again from the masked text, so its message can quote nothing that was hidden; this holds for a source typed on the command line, written in `neoc.toml` or a mirror table, or declared by a release or a local module. As a last guard, every line neoc prints (errors, notes, `neoc list`, questions) has each word that may be a source masked: one that starts like a remote source, has a `:` before an `@`, or has a query string, unless it is a source neoc accepts, so a source used as a dependency's name, given as `--option=value` or written into `neoc.lock` is masked too; a `neoc.lock` with a source neoc does not accept, other than a local `file:` path, is damaged. A source neoc accepts, or an address whose `@` can only be in its path (its host part a real host name, no `@` after `#`, no `?`), is printed as it is and refused for what is really wrong with it, and a module name such as `simd_json@0.1.5` and a `file:` path holding `@` print as they are; a non-`file:` path with a `:` before an `@` (such as a Windows path) is masked, which costs only detail; a mistyped command line masks every word that may carry a secret. A host neoc cannot read or port 0 is refused. A file neoc reads that is not UTF-8 text, is nested too deeply, is a folder, or is a link to something other than a file, such as a device (`neoc.toml`, `neoc.lock`, `config.toml`, a local module's `neoc.toml`, `manifest.json` or native library, a folder note, a shipped app's `neoc-app.toml`), is refused as unreadable or damaged, or skipped where neoc looks for it but needs none; a shipped app without `neoc.lock` is refused; anything else the system refuses is reported as its error, never a traceback; a forge's shorthand stands for its public server only at the default port | `untrusted-input.feature`, `sources.feature`, `mirrors-and-integrity.feature` |
+| Luau's require: prefixes, `@self`, `init.luau`, ambiguity, per-alias climb, the project root | `require.feature` |
+| `luau_packages/`, the two `.luaurc` files, a package's own `.luaurc` | `luau-packages.feature` |
+| One version per name, explained conflicts, a name claimed twice | `shared-dependencies.feature` |
+| Targets, their profiles, releases filtered by target, custom runtimes | `targets.feature` |
+| `neoc check`, `neoc build` for Roblox, `neoc publish --dry-run` | `check-build-publish.feature` |
+| `neoc.json` read strictly and edited in place | `add-a-module.feature`, `update-and-remove.feature` |
+| Consent once at `add`, held when a version asks for more | `permissions.feature` |
+| Sources, ranges, releases, platforms, mirrors, local modules, shipping, untrusted input | the features of the same names |
 
-## 4. Open questions found while building this
+## 6. Open questions
 
-1. **Lua's hyphen rule differs between versions.** neoc, like Lua 5.1 and 5.2, drops everything *up to* the first
-   hyphen (`v2-json` calls `luaopen_json`). A lua-l thread describes later Lua versions treating the hyphen as
-   marking a version *suffix* instead (`json-v2`). Confirm which neoc means to follow before modules start relying
-   on it.
-2. **`package.loaded` with two versions.** Two copies of `simd_json` can be loaded, so the cache has to be keyed by
-   file and entry point, not by name. Decide what `package.loaded["simd_json"]` shows: the spec assumes the version
-   the project's own code gets.
-3. **Release assets can be replaced.** neoc's `native-module-release.yml` uploads with `--clobber`. A rebuilt asset
-   breaks every lockfile that recorded the old checksum (`mirrors-and-integrity.feature`). Consider refusing to
-   overwrite an asset of a published release, and publishing a new version instead.
-4. **Yanking on GitHub.** The spec has yanked versions (skipped for new resolution, still installable from a lock),
-   but GitHub Releases have no yank flag. Options: a `yanked` field in a re-uploaded `neoc-release.json`, the
-   release's prerelease flag, or deletion (which breaks locks for anyone who does not have the build in their store or
-   a mirror).
-5. **The release index needs two additions:** each module's `dependencies`, and builds for more than one neoc ABI in
-   one release, with the neoc version in asset names. Both are assumed by this spec.
-6. **Editor support.** With no per-project folder, luau-lsp needs to be pointed at the store. Something like
-   `neoc why --paths` or generated `.luaurc` aliases is a separate story.
-7. **Windows** is out of scope, because mlua's module mode does not support Luau there. The library extension rule
-   (`.dylib` on macOS, otherwise `.so`) will need a `.dll` case if that changes.
-8. **Resolution budget.** The solver backtracks and gives up after `NEOC_RESOLVE_LIMIT` combinations, with advice.
-   PubGrub would explain conflicts better in large trees; the error-reporting rule here (report the deepest failure,
-   the first of equals) was enough for every scenario.
-
-## 5. Edge cases the reference implementation caught
-
-These came up while making the spec pass, and each is now a scenario:
-
-- A module requiring **its own submodule** while two versions of it are installed must resolve to itself, not report
-  an ambiguity.
-- When two failures go equally deep, reporting the **later** one blamed a side effect of backtracking (an
-  "incompatible ranges" error) instead of the real cause (a missing module). The first is reported.
-- A permission must survive a **source change** in the lockfile, so the error can say "allowed from X, but this
-  comes from Y" rather than a vague "no recorded source".
-- A prompt has to come **after** the lines it asks about (output is printed as it happens).
-- Removing the last dependency removes the **empty `[dependencies]` table**.
-- A neoc.toml `allow` array **written over several lines** must survive an edit.
-- Two semicolons in `LUA_CPATH` with **no default** must not create an empty template that matches everything.
-- An interrupted fetch must never leave a **half-written folder** in the store that later counts as installed.
+1. **Grant names for built-ins.** `@std/fs` in requires, but `std:fs` in neoc's grants today. One name for both is
+   the obvious answer. Moving neoc to `@std/` reaches beyond the package manager.
+2. **Roblox's custom aliases.** When the engine ships them, the `roblox` target's profile changes and `neoc build`
+   stops rewriting. Nothing in a package changes.
+3. **`.d.luau`.** Only an editor setting loads one today, and it describes globals. A neoc LSP could match
+   `foo.d.luau` to `foo.lua`. Until then, a typed `init.luau` that returns `require("@self/impl")` is the advice.
+4. **How a darklua-style single-file bundle finds native builds.** A `neoc bundle` carries its lock. A one-file
+   bundle has nowhere to put it.
+5. **Importing Wally and Pesde manifests** (STORIES.md, story 8). Not in this POC yet.
+6. **Identity and the release protocol.** The POC still reads forge releases. A protocol of static files (Go's proxy,
+   Swift's registry) is the leaning, and it is an owner's call.
+7. **Lute's host aliases.** `@lute` and `@std` are assumed from its repository layout. Confirm them against Lute's
+   documentation before relying on them.
