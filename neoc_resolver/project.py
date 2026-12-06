@@ -105,7 +105,7 @@ def tree_for(ctx: Context, manifest: manifests.Manifest, lock: lockfile.Lock) ->
     for label in fetched:
         ctx.say(f"Fetched {label}")
     modules = {
-        key: TreeModule(key, p.name, p.version, p.source, p.kind, installed[key].root, installed[key].library, p.luau_files)
+        key: TreeModule(key, p.name, p.version, p.source, p.kind, installed[key].root, installed[key].library, p.luau_entries)
         for key, p in lock.packages.items()
     }
     return Tree(modules, lock.edges(), list(manifest.allow), dict(lock.grants))

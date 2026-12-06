@@ -59,8 +59,8 @@ class LockedPackage:
 
     @property
     def luau_entries(self) -> list[str]:
-        """The Luau files a module is made of: those listed, or ``init.luau`` when none are."""
-        return self.luau_files or ["init.luau"]
+        """The Luau files a Luau module is made of: those listed, or ``init.luau`` when none are (none for native code)."""
+        return [] if self.kind == "native" else self.luau_files or ["init.luau"]
 
     @property
     def is_local(self) -> bool:

@@ -186,7 +186,7 @@ def app_tree(ctx: Context, app_arg: str) -> Tree:
         else:
             root = store.install(p, build, network, host.target, []).root
         library = root / f"neoc-{p.name}.{library_ext(host.target)}" if p.kind == "native" else None
-        modules[key] = TreeModule(key, p.name, p.version, p.source, p.kind, root, library, p.luau_files)
+        modules[key] = TreeModule(key, p.name, p.version, p.source, p.kind, root, library, p.luau_entries)
     return Tree(modules, lock.edges(), list(info.get("allow", [])), dict(lock.grants))
 
 
