@@ -55,7 +55,7 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | Decision | Where it is specified |
 |---|---|
 | Full URIs only. Six forms, a closed list, one canonical spelling per place. | `sources.feature` |
-| Cargo range syntax and semantics, including prereleases | `version-ranges.feature` |
+| Cargo range syntax and semantics, including prereleases, matched as Rust's `semver` 1.0 matches them: each comparator compares a version with the parts written, so no comparator lets a prerelease past another's major. A space may only follow an operator. One deliberate difference: an operator with a wildcard (`>=1.*`) is refused with the Cargo spelling, where Rust accepts it | `version-ranges.feature` |
 | `add` grants permission after one prompt listing every native module, with who needs it | `add-a-module.feature`, `permissions.feature` |
 | Compatible ranges unify, incompatible ones coexist, each module gets its own | `shared-dependencies.feature` |
 | Anything installed can be required; two installed versions and no declaration is an error | `shared-dependencies.feature` |

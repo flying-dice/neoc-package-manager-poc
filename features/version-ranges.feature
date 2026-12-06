@@ -51,6 +51,15 @@ Feature: Choose versions with Cargo's ranges
       | =2.0.0-alpha.1  | 2.0.0-alpha.1 |
       | >=1.4.0, <2     | 1.4.0         |
 
+  Scenario Outline: A prerelease past a range's major is never let in by another part of the range
+    When I run "neoc add 'github:acme/fast-hash#<range>'"
+    Then it fails saying "no version of fast_hash matches <range> (needed by your project)"
+
+    Examples:
+      | range                 |
+      | ^1, >=2.0.0-alpha.1   |
+      | <2, >=2.0.0-alpha.1   |
+
   Scenario: Without a range the newest release is chosen and a caret range written
     When I run "neoc add github:acme/fast-hash"
     Then it succeeds
@@ -85,6 +94,8 @@ Feature: Choose versions with Cargo's ranges
       | ^1.2-rc.1 | a prerelease needs a full version       |
       | ^1.2,     | has an empty comparator between commas  |
       | ^v1.2     | has a 'v' prefix                        |
+      | ^1.2.3-beta.01 | the prerelease part '01' has a leading zero |
+      | 1 2       | is not a version comparator             |
 
   Scenario: Build metadata is kept but never decides which version is newer
     Given github:acme/stamped publishes
