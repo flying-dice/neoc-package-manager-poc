@@ -114,6 +114,26 @@ class Lock:
                 return f"neoc.toml's {name} is {spec.source_id(base)}, and neoc.lock has it at {locked}"
         if self.abi != host.abi:
             return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
+        return next(filter(None, (self._local_change(p) for _, p in sorted(self.packages.items()) if p.is_local)), None)
+
+    def _local_change(self, p: LockedPackage) -> str | None:
+        """How a local module's own dependencies no longer match what neoc.lock resolved for it, if they do not."""
+        from . import specifier as specs
+        from .network import local_dependencies
+
+        if not Path(p.path).is_dir():
+            return f"{p.name}'s folder {p.path} has gone"
+        declared = local_dependencies(p.path)
+        for name in sorted(set(declared) | set(p.dependencies)):
+            if name not in declared:
+                return f"{p.name} no longer needs {name}"
+            if name not in p.dependencies:
+                return f"{p.name} now needs {name}"
+            spec = specs.parse(declared[name])
+            target = self.packages[p.dependencies[name]]
+            fits = spec.requirement is None or target.is_local or spec.requirement.matches(Version.parse(target.version))
+            if spec.source_id(p.path) != target.source or not fits:
+                return f"{p.name} now needs {name} = {declared[name]!r}"
         return None
 
 

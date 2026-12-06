@@ -280,6 +280,17 @@ def _library_name(file_name: str, host: Host) -> str | None:
     return match[1] if match else None
 
 
+def local_dependencies(directory: str) -> dict[str, str]:
+    """What the local module in ``directory`` says it needs, read the way ``local_module`` reads it."""
+    root = Path(directory)
+    project = _read_toml(root / "neoc.toml") if (root / "neoc.toml").is_file() else {}
+    declared = dict(project.get("dependencies", {}))
+    manifest = root / "manifest.json"
+    if manifest.is_file():
+        return dict(json.loads(manifest.read_text()).get("dependencies", {})) or declared
+    return declared
+
+
 def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
     """Read the local module ``name`` from ``directory``: an unpacked release archive, a build folder, or a Luau module."""
     root = Path(directory)

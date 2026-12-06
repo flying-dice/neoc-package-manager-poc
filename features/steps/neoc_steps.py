@@ -320,9 +320,11 @@ def luau_module_copy(context, name, other, folder):
 def local_depends(context, folder, name, source):
     path = _path(context, folder) / "neoc.toml"
     text = path.read_text() if path.exists() else ""
+    line = f'{name} = "{source}"\n'
     if "[dependencies]" not in text:
         text += "\n[dependencies]\n"
-    path.write_text(text + f'{name} = "{source}"\n')
+    kept = [old for old in text.splitlines(keepends=True) if not old.startswith(f"{name} = ")]
+    path.write_text("".join(kept) + line)  # a module named again has its range changed
 
 
 @given('I am in the folder "{relative}"')

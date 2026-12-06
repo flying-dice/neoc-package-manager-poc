@@ -62,8 +62,6 @@ def _live(ctx: Context, p: lockfile.LockedPackage) -> lockfile.LockedPackage:
     written, because a local module is live. Anything else is shipped as locked."""
     if not p.is_local:
         return p
-    if not Path(p.path).is_dir():
-        raise ShipError(f"{p.name}'s folder {p.path} is gone", fix=f"put it back, or run `neoc remove {p.name}`")
     module = local_module(p.path, p.name, ctx.host)
     builds = [lockfile.LockedBuild(b.target, b.abi, b.file, b.sha256, b.file) for b in module.builds]
     return dataclasses.replace(p, luau_files=list(module.luau_files), builds=builds)

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import specifier as specs
 from .errors import IntegrityError, ResolutionError, SourceError
@@ -163,6 +164,11 @@ class Solver:
                 offer.candidates.append(Candidate(module, release))
         else:
             directory = spec.absolute_path(dep.base_dir)
+            if dep.name and not Path(directory).is_dir():
+                raise SourceError(
+                    f"{dep.name}'s folder {directory} does not exist or is not a folder (needed by {dep.requirer_label})",
+                    fix=f"put it back, or change {dep.name} in the neoc.toml that names it",
+                )
             offer = Offer(module_names=set(local_module_names(directory, self.host)))
             if dep.name in offer.module_names:
                 offer.candidates.append(Candidate(local_module(directory, dep.name, self.host), None))  # type: ignore[arg-type]
