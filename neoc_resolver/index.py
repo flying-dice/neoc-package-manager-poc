@@ -137,10 +137,10 @@ def offer_from_releases(releases: list[Release], name: str) -> Offer:
         if release.problem:
             offer.notes.append(f"skipped release {release.tag}: {release.problem}")
             continue
-        offer.module_names.update(release.modules)
         if tag_module is not None and set(release.modules) != {tag_module}:
             offer.notes.append(f"skipped release {release.tag}: its tag names {tag_module} but it contains {', '.join(sorted(release.modules)) or 'nothing'}")
             continue
+        offer.module_names.update(release.modules)
         module = release.modules.get(name)
         if module is None:
             continue

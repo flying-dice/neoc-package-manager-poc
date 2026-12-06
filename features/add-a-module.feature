@@ -128,6 +128,20 @@ Feature: Add a module to a project
       tools = "github:acme/tools#^1.0.0"
       """
 
+  Scenario: A release skipped because its tag names another module offers nothing to choose from
+    Given github:acme/tools publishes
+      | tag          | module | kind |
+      | v1.0.0       | tools  | luau |
+      | tools-v1.1.0 | tools  | luau |
+      | tools-v1.1.0 | extras | luau |
+    When I run "neoc add github:acme/tools"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      tools = "github:acme/tools#^1.0.0"
+      """
+
   Scenario: A module whose name is not a Lua name is never added
     Given github:acme/text publishes
       | tag    | module     | kind |
