@@ -16,18 +16,30 @@ from functools import total_ordering
 
 from .errors import RequirementError, VersionError
 
-_NUM = r"(?:0|[1-9]\d*)"
+_NUM = r"(?:0|[1-9][0-9]*)"
 _IDENT = r"[0-9A-Za-z-]+"
 _VERSION_RE = re.compile(
     rf"^(?P<major>{_NUM})\.(?P<minor>{_NUM})\.(?P<patch>{_NUM})"
     rf"(?:-(?P<pre>{_IDENT}(?:\.{_IDENT})*))?"
-    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?$"
+    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?"
 )
+_U64 = 2**64 - 1  # Rust's semver keeps each number in a u64 and refuses a larger one
 
 
-def _pre_key(ident: str) -> tuple[int, int | str]:
-    # SemVer 11.4: numeric identifiers sort numerically and before alphanumeric ones
-    return (0, int(ident)) if ident.isdigit() else (1, ident)
+def _too_large(parts: list[str]) -> str | None:
+    """The first number in ``parts`` that does not fit in a u64, if any (checked by length before any int())."""
+    return next((n for n in parts if len(n) > 20 or int(n) > _U64), None)
+
+
+def _short(text: str) -> str:
+    """``text`` cut to a length an error can show."""
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
+def _pre_key(ident: str) -> tuple:
+    # SemVer 11.4: numeric identifiers sort numerically (by length, then digits, so any size works) and before
+    # alphanumeric ones
+    return (0, len(ident), ident) if ident.isascii() and ident.isdigit() else (1, ident)
 
 
 @total_ordering
@@ -41,15 +53,18 @@ class Version:
 
     @classmethod
     def parse(cls, text: str) -> "Version":
-        stripped = text.strip()
-        if stripped[:1] in ("v", "V") and _VERSION_RE.match(stripped[1:]):
+        stripped = text
+        if stripped[:1] in ("v", "V") and _VERSION_RE.fullmatch(stripped[1:]):
             raise VersionError(f"version {text!r} has a 'v' prefix", fix=f"write {stripped[1:]!r}")
-        match = _VERSION_RE.match(stripped)
+        match = _VERSION_RE.fullmatch(stripped)
         if not match:
             raise VersionError(
                 f"{text!r} is not a version: expected MAJOR.MINOR.PATCH (such as 1.4.2), "
                 "optionally with -prerelease and +build, and no leading zeros"
             )
+        large = _too_large([match["major"], match["minor"], match["patch"]])
+        if large is not None:
+            raise VersionError(f"{_short(text)!r}: {_short(large)} is larger than a version number can be")
         pre = tuple(match["pre"].split(".")) if match["pre"] else ()
         for ident in pre:
             if ident.isdigit() and len(ident) > 1 and ident.startswith("0"):
@@ -108,40 +123,98 @@ def compat_label(key: tuple) -> str:
 # --- requirements -------------------------------------------------------------------------------------------------
 
 _COMPARATOR_RE = re.compile(
-    rf"^(?P<op>\^|~|=|>=|<=|>|<)?\s*"
+    rf"(?P<op>\^|~|=|>=|<=|>|<)?"
     rf"(?P<major>{_NUM}|\*|x|X)"
     rf"(?:\.(?P<minor>{_NUM}|\*|x|X)"
     rf"(?:\.(?P<patch>{_NUM}|\*|x|X)"
     rf"(?:-(?P<pre>{_IDENT}(?:\.{_IDENT})*))?"
-    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?)?)?$"
+    rf"(?:\+(?P<build>{_IDENT}(?:\.{_IDENT})*))?)?)?"
 )
 
 
-@dataclass(frozen=True)
-class _Bound:
-    version: Version
-    inclusive: bool
+def _pre_order(pre: tuple[str, ...]) -> tuple:
+    """How a prerelease part sorts: a release (no part) after every prerelease, identifiers as in SemVer 11.4."""
+    return (1,) if not pre else (0, tuple(_pre_key(i) for i in pre))
 
 
 @dataclass(frozen=True)
 class Comparator:
+    """One comparator, matched the way Rust's ``semver`` crate (1.0) matches it: by its operator and the parts written.
+
+    A version is compared part by part with what was written, never with a computed bound, so ``^1`` stops at
+    major 1 and never lets in ``2.0.0-alpha.1`` (which sorts below ``2.0.0``)."""
+
     text: str
-    lower: _Bound | None
-    upper: _Bound | None
-    pre_triple: tuple[int, int, int] | None  # the release whose prereleases this comparator lets in
+    op: str                     # "=", ">", ">=", "<", "<=", "~", "^", or "*" for anything
+    major: int = 0
+    minor: int | None = None
+    patch: int | None = None
+    pre: tuple[str, ...] = ()
 
     def matches(self, v: Version) -> bool:
-        if self.lower is not None:
-            if v < self.lower.version or (v == self.lower.version and not self.lower.inclusive):
-                return False
-        if self.upper is not None:
-            if v > self.upper.version or (v == self.upper.version and not self.upper.inclusive):
-                return False
-        return True
+        op = self.op
+        if op == "*":
+            return True
+        if op == "=":
+            return self._exact(v)
+        if op == ">":
+            return self._beyond(v, 1)
+        if op == ">=":
+            return self._exact(v) or self._beyond(v, 1)
+        if op == "<":
+            return self._beyond(v, -1)
+        if op == "<=":
+            return self._exact(v) or self._beyond(v, -1)
+        if op == "~":
+            return self._tilde(v)
+        return self._caret(v)
 
+    def _exact(self, v: Version) -> bool:
+        return (
+            v.major == self.major
+            and self.minor in (None, v.minor)
+            and self.patch in (None, v.patch)
+            and v.pre == self.pre
+        )
 
-def _v(major: int, minor: int = 0, patch: int = 0, pre: tuple[str, ...] = ()) -> Version:
-    return Version(major, minor, patch, pre)
+    def _beyond(self, v: Version, sign: int) -> bool:
+        """Whether ``v`` is past what was written: above it for sign 1, below it for sign -1. An unwritten part ends it."""
+        for have, want in ((v.major, self.major), (v.minor, self.minor), (v.patch, self.patch)):
+            if want is None:
+                return False
+            if have != want:
+                return (have - want) * sign > 0
+        return (_pre_order(v.pre) > _pre_order(self.pre)) if sign > 0 else (_pre_order(v.pre) < _pre_order(self.pre))
+
+    def _tilde(self, v: Version) -> bool:
+        if v.major != self.major or self.minor not in (None, v.minor):
+            return False
+        if self.patch is not None and v.patch != self.patch:
+            return v.patch > self.patch
+        return _pre_order(v.pre) >= _pre_order(self.pre)
+
+    def _caret(self, v: Version) -> bool:
+        if v.major != self.major:
+            return False
+        if self.minor is None:
+            return True
+        if self.patch is None:
+            return v.minor >= self.minor if self.major > 0 else v.minor == self.minor
+        if self.major > 0:
+            if v.minor != self.minor:
+                return v.minor > self.minor
+        elif self.minor > 0:
+            if v.minor != self.minor:
+                return False
+        elif v.minor != self.minor or v.patch != self.patch:
+            return False
+        if v.patch != self.patch:
+            return v.patch > self.patch
+        return _pre_order(v.pre) >= _pre_order(self.pre)
+
+    def lets_in(self, v: Version) -> bool:
+        """Whether this comparator names a prerelease of ``v``'s own release, which is what lets a prerelease match."""
+        return bool(self.pre) and (self.major, self.minor, self.patch) == v.triple
 
 
 def _is_wild(part: str | None) -> bool:
@@ -149,13 +222,18 @@ def _is_wild(part: str | None) -> bool:
 
 
 def _parse_comparator(text: str, whole: str) -> Comparator:
-    match = _COMPARATOR_RE.match(text)
+    match = _COMPARATOR_RE.fullmatch(text)
+    if match and _is_wild(match["major"]):
+        raise RequirementError(f"{whole!r}: {text!r} is not a version comparator", fix="'*' alone means any version; it takes no operator and no other comparator")
     if not match:
-        if re.match(r"^(\^|~|=|>=|<=|>|<)?\d+(\.\d+)?-", text):
+        if re.match(r"^(\^|~|=|>=|<=|>|<)?[0-9]+(\.[0-9]+)?-", text):
             raise RequirementError(f"{whole!r}: a prerelease needs a full version, as in 1.2.3-beta.1")
         raise RequirementError(f"{whole!r}: {text!r} is not a version comparator")
     op = match["op"] or "^"
     raw = [match["major"], match["minor"], match["patch"]]
+    large = _too_large([r for r in raw if r is not None and not _is_wild(r)])
+    if large is not None:
+        raise RequirementError(f"{_short(whole)!r}: {_short(large)} is larger than a version number can be")
     pre = tuple(match["pre"].split(".")) if match["pre"] else ()
     # a wildcard ends the version: 1.*.3 is meaningless
     parts: list[int] = []
@@ -171,51 +249,20 @@ def _parse_comparator(text: str, whole: str) -> Comparator:
         parts.append(int(part))
     if wild_seen and match["op"] not in (None, "="):
         raise RequirementError(f"{whole!r}: {text!r} combines {op!r} with a wildcard", fix="use 1.* or ^1 instead")
+    if wild_seen and (match["pre"] or match["build"]):
+        raise RequirementError(f"{whole!r}: {text!r} has a prerelease or build after a wildcard")
     if wild_seen:
-        op = "="  # 1.* means =1, 1.2.* means =1.2, * means anything
-    n = len(parts)
-    pre_triple = tuple(parts) if pre else None  # type: ignore[assignment]
+        op = "="  # 1.* means =1, 1.2.* means =1.2
+    for ident in pre:
+        if ident.isdigit() and len(ident) > 1 and ident.startswith("0"):
+            raise RequirementError(f"{whole!r}: the prerelease part {ident!r} has a leading zero")
+    return Comparator(text, op, parts[0], *(parts[1:] + [None, None])[:2], pre=pre)
 
-    if n == 0:  # *
-        return Comparator(text, None, None, None)
 
-    major = parts[0]
-    minor = parts[1] if n > 1 else 0
-    patch = parts[2] if n > 2 else 0
-    base = _v(major, minor, patch, pre)
-
-    def next_of(level: int) -> Version:  # the first version past a partial one: 1 -> 2.0.0, 1.2 -> 1.3.0
-        return _v(major + 1) if level == 1 else _v(major, minor + 1)
-
-    lower: _Bound | None
-    upper: _Bound | None
-    if op == "=":
-        if n == 3:
-            lower, upper = _Bound(base, True), _Bound(base, True)
-        else:
-            lower, upper = _Bound(base, True), _Bound(next_of(n), False)
-    elif op == "^":
-        if major > 0 or n == 1:
-            upper = _Bound(_v(major + 1), False)
-        elif minor > 0 or n == 2:
-            upper = _Bound(_v(0, minor + 1), False)
-        else:
-            upper = _Bound(_v(0, 0, patch + 1), False)
-        lower = _Bound(base, True)
-    elif op == "~":
-        lower = _Bound(base, True)
-        upper = _Bound(next_of(2) if n >= 2 else next_of(1), False)
-    elif op == ">":
-        lower, upper = (_Bound(base, False), None) if n == 3 else (_Bound(next_of(n), True), None)
-    elif op == ">=":
-        lower, upper = _Bound(base, True), None
-    elif op == "<":
-        lower, upper = None, _Bound(base, False)
-    elif op == "<=":
-        lower, upper = (None, _Bound(base, True)) if n == 3 else (None, _Bound(next_of(n), False))
-    else:  # pragma: no cover - the regex admits nothing else
-        raise RequirementError(f"{whole!r}: unknown operator {op!r}")
-    return Comparator(text, lower, upper, pre_triple)
+def _tighten(piece: str) -> str:
+    """``piece`` with the spaces after its operator removed (the operator is read greedily, as Rust reads it)."""
+    op = next((o for o in (">=", "<=", "=", ">", "<", "~", "^") if piece.startswith(o)), "")
+    return op + piece[len(op):].lstrip(" ")
 
 
 @dataclass(frozen=True)
@@ -227,26 +274,36 @@ class Requirement:
 
     @classmethod
     def parse(cls, text: str) -> "Requirement":
-        whole = text.strip()
+        whole = text.strip(" ")
+        if whole in ("*", "x", "X"):
+            return cls((Comparator(whole, "*"),), whole)
         if "||" in whole:
             raise RequirementError(f"{whole!r}: '||' (npm syntax) is not supported", fix="use one range, such as ^1.2")
-        if re.search(r"\d\s+-\s+\d", whole):
+        if re.search(r"[0-9]\s+-\s+[0-9]", whole):
             raise RequirementError(f"{whole!r}: hyphen ranges (npm syntax) are not supported", fix="write >=1.2, <1.5")
         if re.match(r"^[\^~=<>]*\s*[vV]\d", whole):
             spelled = re.sub(r"[vV](?=\d)", "", whole, count=1)
             raise RequirementError(f"{whole!r} has a 'v' prefix", fix=f"write {spelled!r}")
-        pieces = [p.strip() for p in whole.split(",")]
+        pieces = [p.strip(" ") for p in whole.split(",")]
         if any(not p for p in pieces):
             raise RequirementError(f"{whole!r} has an empty comparator between commas")
-        comparators = tuple(_parse_comparator(p.replace(" ", ""), whole) for p in pieces)
-        return cls(comparators, ", ".join(p.replace(" ", "") for p in pieces))
+        if len(pieces) > 32:
+            raise RequirementError(f"{whole!r} has more than 32 comparators")
+        # as in Rust's semver, a space may stand around a comparator and after its operator, and nowhere else:
+        # "1 2" is not 12, and "> = 1" is not ">= 1"
+        split = next((p for p in pieces if re.match(r"[\^~=<>]+ +[\^~=<>]", p)), None)
+        if split is not None:
+            raise RequirementError(f"{whole!r}: {split!r} is not a version comparator", fix="write an operator without spaces inside it, such as >=1.2")
+        tight = [_tighten(p) for p in pieces]
+        comparators = tuple(_parse_comparator(p, whole) for p in tight)
+        return cls(comparators, ", ".join(tight))
 
     def matches(self, v: Version) -> bool:
         if not all(c.matches(v) for c in self.comparators):
             return False
         if v.is_prerelease:
             # Cargo: a prerelease only matches when a comparator names a prerelease of the same release
-            return any(c.pre_triple == v.triple for c in self.comparators)
+            return any(c.lets_in(v) for c in self.comparators)
         return True
 
     def __str__(self) -> str:

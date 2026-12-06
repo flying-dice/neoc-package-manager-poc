@@ -62,6 +62,18 @@ Feature: Fetch from a mirror and never run files that differ from what was locke
     When I run "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
     Then it fails saying "the mirror https://nowhere.example.com/ has no copy of github:flying-dice/neoc-vnd-simd-json"
 
+  Scenario Outline: A mirror's credentials are never printed
+    Given my user config has the mirror "<prefix>" = "<url>"
+    When I run "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
+    Then it fails saying "<error>"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | prefix                                              | url                                          | error                                                  |
+      | github:flying-dice                                  | https://me:Secret-Marker-7@nowhere.example.com/ | the mirror https://***@nowhere.example.com/ has no copy |
+      | https://me:Secret-Marker-7@cdn.example.com/neoc/x/  | https://mirror.example.com/                  | mirror prefix 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | https://me:Secret-Marker-7@cdn.example.com/neoc/x/  | http://mirror.example.com/                   | the mirror for 'https://***@cdn.example.com/neoc/x/' must be an https:// address |
+
   Scenario Outline: A mirror must be a https address for a remote source
     Given neoc.toml contains
       """
@@ -75,15 +87,21 @@ Feature: Fetch from a mirror and never run files that differ from what was locke
       | prefix             | url                          | error                                                  |
       | github:flying-dice | http://mirror.example.com/   | the mirror for 'github:flying-dice' must be an https:// address |
       | file:../vendor     | https://mirror.example.com/  | file: sources are local and cannot be mirrored          |
-      | flying-dice        | https://mirror.example.com/  | mirror prefix 'flying-dice': 'flying-dice' is a bare name |
+      | flying-dice        | https://mirror.example.com/  | mirror prefix 'flying-dice' is a bare name |
 
-  Scenario: Files altered by a mirror are caught before anything is installed
+  Scenario Outline: Files altered by a mirror are caught before anything is installed
     Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
-    And the mirror https://mirror.example.com/neoc/ has a copy of github:flying-dice/neoc-vnd-simd-json with altered files
-    And my user config has the mirror "github:flying-dice" = "https://mirror.example.com/neoc/"
+    And the mirror <mirror> has a copy of github:flying-dice/neoc-vnd-simd-json with altered files
+    And my user config has the mirror "github:flying-dice" = "<mirror>"
     When the project's code requires "simd_json"
-    Then it fails saying "the aarch64-apple-darwin build of simd_json 0.1.3 from https://mirror.example.com/neoc/ does not match neoc.lock"
+    Then it fails saying "the aarch64-apple-darwin build of simd_json 0.1.3 from <shown> does not match neoc.lock"
     And the fix is "nothing was installed; check the mirror or the network, then try again"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | mirror                                              | shown                                    |
+      | https://mirror.example.com/neoc/                    | https://mirror.example.com/neoc/         |
+      | https://me:Secret-Marker-7@mirror.example.com/neoc/ | https://***@mirror.example.com/neoc/     |
 
   Scenario: A release whose files were replaced after locking is refused
     Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"

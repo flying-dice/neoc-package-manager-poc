@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import specifier as specs
 from .errors import IntegrityError, ResolutionError, SourceError
@@ -163,6 +164,11 @@ class Solver:
                 offer.candidates.append(Candidate(module, release))
         else:
             directory = spec.absolute_path(dep.base_dir)
+            if dep.name and not Path(directory).is_dir():
+                raise SourceError(
+                    f"{dep.name}'s folder {directory} does not exist or is not a folder (needed by {dep.requirer_label})",
+                    fix=f"put it back, or change {dep.name} in the neoc.toml that names it",
+                )
             offer = Offer(module_names=set(local_module_names(directory, self.host)))
             if dep.name in offer.module_names:
                 offer.candidates.append(Candidate(local_module(directory, dep.name, self.host), None))  # type: ignore[arg-type]
@@ -175,17 +181,12 @@ class Solver:
     def module_names(self, spec: specs.Specifier, base_dir: str | None) -> set[str]:
         """The module names a source offers: what ``neoc add`` chooses from when no name is given."""
         source = spec.source_id(base_dir)
-        dep = Dep("", spec, base_dir, ROOT, "your project")
         if spec.kind == "forge":
+            # the releases the solver would choose from: module tags, without problems
             releases = self._releases.setdefault(source, self.network.releases(source))
-            names: set[str] = set()
-            for release in releases:
-                if not release.problem:
-                    names.update(release.modules)
-            return names
+            return offer_from_releases(releases, "").module_names
         if spec.kind == "https":
             return set(self.network.folder(source).modules)
-        del dep
         return set(local_module_names(spec.absolute_path(base_dir), self.host))
 
     # --- solving --------------------------------------------------------------------------------------------------
@@ -326,7 +327,7 @@ class Solver:
                 try:
                     child_spec = specs.parse(child_text)
                 except specs.SpecifierError as error:
-                    raise ResolutionError(f"{package.label} ({source}) has a broken dependency {child_name} = {child_text!r}: {error.message}") from None
+                    raise ResolutionError(f"{package.label} ({source}) has a broken dependency {child_name}: {error.message}") from None
                 children.append(Dep(child_name, child_spec, base, package.key, package.label))
             result = self._search(_State(chosen, edges, wants), rest + tuple(children))
             if result is not None:

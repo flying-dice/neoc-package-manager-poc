@@ -77,6 +77,132 @@ Feature: Work on a module locally and use it live
     Then it succeeds
     And neoc.lock has helpers dev from the folder "../helpers"
 
+  Scenario: A dependency added to a local module is picked up on the next run
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And a Luau module helpers with the files init.luau is in "../helpers"
+    And I ran "neoc add file:../tools"
+    And the module in "../tools" depends on helpers = "file:../helpers"
+    When the code of tools requires "helpers"
+    Then it loads the Luau file init.luau of helpers dev
+
+  Scenario: A local module whose dependencies changed makes neoc.lock out of date
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And a Luau module helpers with the files init.luau is in "../helpers"
+    And I ran "neoc add file:../tools"
+    And the module in "../tools" depends on helpers = "file:../helpers"
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: tools now needs helpers"
+
+  Scenario: A dependency a local module drops makes neoc.lock out of date
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And a Luau module helpers with the files init.luau is in "../helpers"
+    And the module in "../tools" depends on helpers = "file:../helpers"
+    And I ran "neoc add file:../tools"
+    And the file "../tools/neoc.toml" contains
+      """
+      [module]
+      name = "tools"
+      """
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: tools no longer needs helpers"
+
+  Scenario: A local module's dependency on a range neoc.lock still meets keeps the lock
+    Given github:acme/fast-hash publishes
+      | tag    | module    | kind |
+      | v1.2.0 | fast_hash | luau |
+    And a Luau module tools with the files init.luau is in "../tools"
+    And the module in "../tools" depends on fast_hash = "github:acme/fast-hash#^1.2"
+    And I ran "neoc add file:../tools"
+    And the module in "../tools" depends on fast_hash = "github:acme/fast-hash#>=1.0, <2"
+    When I run "neoc install --locked"
+    Then it succeeds
+
+  Scenario: A local module's dependency on a range neoc.lock no longer meets makes it out of date
+    Given github:acme/fast-hash publishes
+      | tag    | module    | kind |
+      | v1.2.0 | fast_hash | luau |
+      | v2.0.0 | fast_hash | luau |
+    And a Luau module tools with the files init.luau is in "../tools"
+    And the module in "../tools" depends on fast_hash = "github:acme/fast-hash#^1.2"
+    And I ran "neoc add file:../tools"
+    And the module in "../tools" depends on fast_hash = "github:acme/fast-hash#^2"
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: tools now needs fast_hash = 'github:acme/fast-hash#^2'"
+
+  Scenario: An unpacked release archive whose manifest gains a dependency makes neoc.lock out of date
+    Given a native library "neoc-simd_json.dylib" built for neoc 0.2.0 is in "../vendor/simd_json"
+    And the file "../vendor/simd_json/manifest.json" contains
+      """
+      {"name": "simd_json", "version": "0.1.3", "target": "aarch64-apple-darwin", "library": "neoc-simd_json.dylib"}
+      """
+    And a Luau module helpers with the files init.luau is in "../helpers"
+    And I ran "neoc add file:../vendor/simd_json --yes"
+    And the file "../vendor/simd_json/manifest.json" contains
+      """
+      {"name": "simd_json", "version": "0.1.3", "target": "aarch64-apple-darwin", "library": "neoc-simd_json.dylib",
+       "dependencies": {"helpers": "file:../../helpers"}}
+      """
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: simd_json now needs helpers"
+
+  Scenario: A local module whose folder has gone is named, not looked for in the lock
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    And the folder "../tools" was moved to "../tools-old"
+    When I run "neoc install --locked"
+    Then it fails saying "neoc.lock is out of date: tools's folder"
+    And it fails saying "has gone"
+    When I run "neoc install"
+    Then it fails saying "tools's folder"
+    And it fails saying "does not exist or is not a folder (needed by your project)"
+    And the fix is "put it back, or change tools in the neoc.toml that names it"
+
+  Scenario: A local library that was renamed is found again
+    Given a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    And I ran "neoc add file:../my-mod/target/release --yes"
+    And the file "../my-mod/target/release/libmy_mod.dylib" was deleted
+    And a native library "neoc-my_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    When the project's code requires "my_mod"
+    Then it loads "../my-mod/target/release/neoc-my_mod.dylib"
+
+  Scenario: A local library that was deleted is reported, not loaded
+    Given a native library "libmy_mod.dylib" built for neoc 0.2.0 is in "../my-mod/target/release"
+    And I ran "neoc add file:../my-mod/target/release --yes"
+    And the file "../my-mod/target/release/libmy_mod.dylib" was deleted
+    When the project's code requires "my_mod"
+    Then it fails saying "my_mod's library ("
+    And it fails saying "libmy_mod.dylib) has gone"
+    And the fix is "rebuild it, or put a library for my_mod in"
+    When I run "neoc install --locked"
+    Then it fails saying "my_mod's library ("
+
+  Scenario: An unpacked release archive whose library was deleted is reported, not loaded
+    Given a native library "neoc-simd_json.dylib" built for neoc 0.2.0 is in "../vendor/simd_json"
+    And the file "../vendor/simd_json/manifest.json" contains
+      """
+      {"name": "simd_json", "version": "0.1.3", "target": "aarch64-apple-darwin", "library": "neoc-simd_json.dylib"}
+      """
+    And I ran "neoc add file:../vendor/simd_json --yes"
+    And the file "../vendor/simd_json/neoc-simd_json.dylib" was deleted
+    When the project's code requires "simd_json"
+    Then it fails saying "simd_json's library ("
+    And it fails saying "neoc-simd_json.dylib) has gone"
+
+  Scenario: A local module nothing needs any more may be broken
+    Given a Luau module zeta with the files init.luau is in "../zeta"
+    And a Luau module alpha with the files init.luau is in "../alpha"
+    And the module in "../zeta" depends on alpha = "file:../alpha"
+    And I ran "neoc add file:../zeta"
+    And the file "../zeta/neoc.toml" contains
+      """
+      [module]
+      name = "zeta"
+      """
+    And the file "../alpha/init.luau" was deleted
+    When I run "neoc install"
+    Then it succeeds
+    And neoc.lock does not have alpha
+
   Scenario: My code can require a local Luau module's files
     Given a Luau module tools with the files init.luau, fs.luau is in "../tools"
     And I ran "neoc add file:../tools"
@@ -92,6 +218,23 @@ Feature: Work on a module locally and use it live
   Scenario: A path that is not there
     When I run "neoc add file:../nowhere"
     Then it fails saying "does not exist or is not a folder"
+
+  Scenario: A project in a folder whose name holds "#" keeps working
+    Given a Luau module tools with the files init.luau is in "mods/tools"
+    And I ran "neoc add file:mods/tools"
+    And the folder "." was moved to "../C#/project"
+    When I run "neoc list"
+    Then it succeeds
+    And the output mentions "tools"
+
+  Scenario Outline: A path with an "@" in it is shown as it is
+    When I run "neoc add file:../<path>"
+    Then it fails saying "<path> does not exist or is not a folder"
+
+    Examples:
+      | path        |
+      | @acme/tools |
+      | a@b/tools   |
 
   Scenario: A published module cannot depend on a path on its author's machine
     Given github:acme/http-client publishes

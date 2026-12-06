@@ -21,6 +21,7 @@ from pathlib import Path
 import tomlkit
 from tomlkit.items import Table
 
+from . import safepath
 from . import specifier as specs
 from .errors import SpecifierError
 
@@ -58,11 +59,11 @@ def find(start: Path) -> Path | None:
 
 
 def load(path: Path) -> Manifest:
-    text = path.read_text()
     try:
+        text = path.read_text()
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise SpecifierError(f"{path} is not valid TOML: {error}") from None
+    except (tomllib.TOMLDecodeError, *safepath.UNREADABLE) as error:
+        raise SpecifierError(f"{path} is not valid TOML: {safepath.why_unreadable(error)}") from None
     deps = data.get("dependencies", {})
     if not isinstance(deps, dict):
         raise SpecifierError(f"{path}: dependencies must be a table, [dependencies]")

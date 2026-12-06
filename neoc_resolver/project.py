@@ -11,8 +11,9 @@ from typing import Callable
 
 from . import lock as lockfile
 from . import manifest as manifests
+from . import safepath
 from . import specifier as specs
-from .errors import LockError, NeocError, ResolutionError, SpecifierError
+from .errors import LockError, NeocError, ResolutionError, SourceError, SpecifierError
 from .index import Host
 from .network import Mirror, Network, load_world, parse_mirrors
 from .runtime import Tree, TreeModule
@@ -37,6 +38,7 @@ class Context:
     echo: bool = False
 
     def say(self, line: str = "") -> None:
+        line = specs.scrub(line)  # nothing printed carries a source's secret, whatever it came from
         self.out.append(line)
         if self.echo:
             print(line, flush=True)  # as it happens, so a question comes after what it is about
@@ -50,7 +52,10 @@ class Context:
             found += parse_mirrors(manifest.mirrors, str(manifest.path))
         config = self.home / "config.toml"
         if config.is_file():
-            data = tomllib.loads(config.read_text())
+            try:
+                data = tomllib.loads(config.read_text())
+            except (tomllib.TOMLDecodeError, *safepath.UNREADABLE) as error:
+                raise SourceError(f"{config} is not valid TOML: {safepath.why_unreadable(error)}") from None
             found += parse_mirrors(data.get("mirrors", {}), str(config))
         return found
 

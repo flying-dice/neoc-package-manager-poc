@@ -44,6 +44,115 @@ Feature: Say where a module comes from with a full source
       | file://../my-mod                                                      | 'file://' must be followed by an absolute path             | write file:../my-mod                  |
       | file:~/my-mod                                                         | '~' is not expanded                                        | use a path relative to the project    |
       | gitlab:platform/neoc/-/releases                                       | contains '/-/'                                             | gitlab:platform/neoc                  |
+      | https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | 'https://github.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000': a #sha256= pin is for https: folders | remove the #sha256= part |
+      | https://gitlab.com/acme/x#sha256=0000000000000000000000000000000000000000000000000000000000000000 | a #sha256= pin is for https: folders | remove the #sha256= part |
+
+  Scenario Outline: A source carrying credentials is refused without printing them
+    When I run "neoc add '<source>'"
+    Then it fails saying "<error>"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | source                                                     | error                                  |
+      | https://me:Secret-Marker-7@cdn.example.com/neoc/x/         | 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | https://Secret-Marker-7@cdn.example.com/neoc/x/            | contains credentials                   |
+      | github+https://Secret-Marker-7@github.example.com/acme/x   | contains credentials                   |
+      | git+https://me:Secret-Marker-7@github.com/acme/x           | is a git source                        |
+      | me:Secret-Marker-7@cdn.example.com/neoc/x/                 | '***@cdn.example.com/neoc/x/' has no source type |
+      | https://cdn.example.com/neoc/x/?token=Secret-Marker-7      | 'https://cdn.example.com/neoc/x/?***' has a query string |
+      | https://me:p@Secret-Marker-7@cdn.example.com/neoc/x/       | contains credentials                   |
+      | https://me:pa/Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/'  |
+      | Secret-Marker-7@cdn.example.com/neoc/x/                    | has no source type                     |
+      | https://me:pa Secret-Marker-7@cdn.example.com/neoc/x/      | contains credentials                   |
+      | Secret-Marker-7@cdn.example.com                            | has no source type                     |
+      | me:Secret-Marker-7@cdn.example.com:8080                    | unknown source type                    |
+      | https://cdn.example.com/neoc/x-?token=Secret-Marker-7      | has a query string                     |
+      | github:acme/x#Secret-Marker-7@y                            | 'github:***@y'                         |
+      | github:acme/x#^1.0?token=Secret-Marker-7                   | '^1.0?***' is not a version comparator |
+      | https:///me:Secret-Marker-7@cdn.example.com/neoc/x/        | 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | https://\/me:Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | Secret-Marker-7:x@github.com/acme/x                        | '***@github.com/acme/x' has no source type |
+      | github:Secret-Marker-7:x@acme/x                            | 'github:***@acme/x'                    |
+      | Secret-Marker-7://x@cdn.example.com/neoc/x/                | '***@cdn.example.com/neoc/x/' has no source type |
+      | https://me:Secret-Marker-7?x@cdn.example.com/neoc/x/         | 'https://***' has no valid host        |
+      | https://cdn.example.com/neoc/x/?sig=Secret-Marker-7@x      | 'https://***' has no valid host        |
+      | me:Secret-Marker-7@cdn.example.com/x?r=https://y.example.com | '***@cdn.example.com/x?***' has no source type |
+      | https://me:Secret-Marker-7#x@cdn.example.com/neoc/x/#^1      | 'https://***@cdn.example.com/neoc/x/#^1' contains credentials |
+
+  Scenario: A source mixing both kinds of quote is refused without printing its credentials
+    When I run "neoc add https://me:Secret-Marker-7\'x@cdn.example.com/neoc/x\"y/"
+    Then it fails saying "contains credentials"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+  Scenario Outline: A source typed where a module name belongs is never printed with its credentials
+    Given neoc.toml holds main = "x.luau"
+    When I run "<command> https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    Then it fails saying "https://***@cdn.example.com/neoc/x/"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | command      |
+      | neoc remove  |
+      | neoc why     |
+      | neoc require |
+
+  Scenario Outline: A source in any form, anywhere on the command line, is never printed with its credentials
+    Given neoc.toml holds main = "x.luau"
+    When I run "<command>"
+    Then it fails saying "<shown>"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | command                                                                   | shown                                 |
+      | neoc why me:Secret-Marker-7@cdn.example.com/neoc/x/                       | ***@cdn.example.com/neoc/x/ is not in |
+      | neoc remove Secret-Marker-7:x@cdn.example.com                             | ***@cdn.example.com is not a dependency |
+      | neoc why cdn.example.com/neoc/x?token=Secret-Marker-7                     | cdn.example.com/neoc/x?*** is not in  |
+      | neoc require foo --from=https://me:Secret-Marker-7@cdn.example.com/neoc/x/ | https://***@cdn.example.com/neoc/x/  |
+      | neoc require foo --fr=https://me:Secret-Marker-7@cdn.example.com/neoc/x/  | https://***@cdn.example.com/neoc/x/   |
+      | neoc require foo --app=https://me:Secret-Marker-7@cdn.example.com/neoc/x/ | https://***@cdn.example.com/neoc/x/   |
+
+  Scenario: A dependency named by a source in neoc.toml is refused without printing its credentials
+    Given neoc.toml contains
+      """
+      [dependencies]
+      "https://me:Secret-Marker-7@cdn.example.com/neoc/x/" = "foo"
+      """
+    When I run "neoc install"
+    Then it fails saying "'https://***@cdn.example.com/neoc/x/' cannot be a dependency's name"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+  Scenario: A neoc.lock edited to hold a source with credentials is refused without printing them
+    Given github:acme/tools publishes
+      | tag    | module | kind |
+      | v1.0.0 | tools  | luau |
+    And I ran "neoc add github:acme/tools"
+    And someone edited "neoc.lock", replacing "github:acme/tools" with "https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    When I run "neoc list"
+    Then it fails saying "neoc.lock is damaged"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+  Scenario: An https folder with an "@" in its path is a source like any other
+    Given the https folder https://cdn.example.com/@neoc/tools/ holds
+      | module | kind | version |
+      | tools  | luau | 1.0.0   |
+    And I ran "neoc add https://cdn.example.com/@neoc/tools/"
+    When I run "neoc list"
+    Then it succeeds
+    And the output mentions "https://cdn.example.com/@neoc/tools/"
+
+  Scenario Outline: An https folder with an "@" in its path is refused for what is wrong with it, shown as typed
+    When I run "neoc add <source>"
+    Then it fails saying "<error>"
+
+    Examples:
+      | source                                   | error                                                       |
+      | https://cdn.example.com/@neoc/tools/#^2  | 'https://cdn.example.com/@neoc/tools/#^2': an https: folder is one fixed version |
+      | https://cdn.example.com/@neoc/missing/   | https://cdn.example.com/@neoc/missing/                      |
+
+  Scenario: A mistyped command line never prints the credentials in it
+    When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    Then it fails saying "unrecognized arguments: https://***@cdn.example.com/neoc/x/"
+    And nothing neoc printed shows "Secret-Marker-7"
 
   Scenario Outline: A source that is malformed is refused
     When I run "neoc add '<source>'"
@@ -58,6 +167,12 @@ Feature: Say where a module comes from with a full source
       | gitlab:acme                           | expected group/project after gitlab:                              |
       | https://cdn.example.com/              | points at a site's root                                           |
       | https://cdn.example.com/neoc/?v=1     | has a query string                                                |
+      | https://cdn.example.com:http/neoc/x/  | has a port that is not a number from 1 to 65535                   |
+      | https://cdn.example.com:99999/neoc/x/ | has a port that is not a number from 1 to 65535                   |
+      | github+https://github.com:x/acme/x    | has a port that is not a number from 1 to 65535                   |
+      | https://github.com:0/acme/x           | has a port that is not a number from 1 to 65535                   |
+      | https://[::1/neoc/x/                  | has a host neoc cannot read                                       |
+      | https://exa℀mple.com/neoc/x/          | has a host neoc cannot read                                       |
       | https://cdn.example.com/a/../b/       | contains '.' or '..' in its path                                  |
       | file://fileserver/share/my-mod        | file:// names host 'fileserver'; only local paths are supported   |
       | file:mods\\my-mod                     | uses backslashes                                                  |
@@ -88,6 +203,7 @@ Feature: Say where a module comes from with a full source
       | https://github.com/flying-dice/neoc-vnd-simd-json          |
       | https://github.com/flying-dice/neoc-vnd-simd-json.git/     |
       | github+https://github.com/flying-dice/neoc-vnd-simd-json   |
+      | github+https://github.com:443/flying-dice/neoc-vnd-simd-json |
       | github:flying-dice/neoc-vnd-simd-json/                     |
 
   Scenario: A GitLab project in nested groups
@@ -121,6 +237,23 @@ Feature: Say where a module comes from with a full source
       [dependencies]
       fast_hash = "github+https://github.example.com/acme/fast-hash#^1.2.4"
       """
+
+  Scenario Outline: A forge on another port is another server, never the public one
+    Given <source> publishes
+      | tag    | module    | kind |
+      | v1.2.4 | fast_hash | luau |
+    When I run "neoc add <source>"
+    Then it succeeds
+    And neoc.toml is
+      """
+      [dependencies]
+      fast_hash = "<source>#^1.2.4"
+      """
+
+    Examples:
+      | source                                                |
+      | github+https://github.com:8443/acme/fast-hash          |
+      | gitlab+https://gitlab.com:8443/platform/neoc/fast-hash |
 
   Scenario: An https folder is one fixed version, with no range to write
     Given the https folder https://cdn.example.com/neoc/fast_hash/1.2.0/ holds

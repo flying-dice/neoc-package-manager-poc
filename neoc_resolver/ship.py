@@ -62,8 +62,6 @@ def _live(ctx: Context, p: lockfile.LockedPackage) -> lockfile.LockedPackage:
     written, because a local module is live. Anything else is shipped as locked."""
     if not p.is_local:
         return p
-    if not Path(p.path).is_dir():
-        raise ShipError(f"{p.name}'s folder {p.path} is gone", fix=f"put it back, or run `neoc remove {p.name}`")
     module = local_module(p.path, p.name, ctx.host)
     builds = [lockfile.LockedBuild(b.target, b.abi, b.file, b.sha256, b.file) for b in module.builds]
     return dataclasses.replace(p, luau_files=list(module.luau_files), builds=builds)
@@ -156,15 +154,34 @@ def bundle_app(ctx: Context, out_arg: str, vendor: bool) -> None:
     ctx.say(f"Bundled into {out_arg}" + (" with every platform's files" if vendor else "; each machine fetches its own platform's files"))
 
 
+def _app_info(path: Path, app_arg: str) -> dict:
+    """A shipped app's neoc-app.toml, refused with a reason when it is not what neoc wrote."""
+    try:
+        info = tomllib.loads(path.read_text()) if path.is_file() else {"kind": None}  # never a device's endless bytes
+    except (tomllib.TOMLDecodeError, *safepath.UNREADABLE):
+        info = {"kind": None}
+    allow = info.get("allow", [])
+    checks = [
+        (not (isinstance(allow, list) and all(isinstance(a, str) for a in allow)), "its allow is not a list of module names"),
+        (info.get("kind") not in ("compiled", "bundle"), "it does not say whether the app is compiled or a bundle"),
+        (info.get("kind") == "compiled" and not isinstance(info.get("target"), str), "it does not say which platform it was compiled for"),
+    ]
+    problem = next((message for failed, message in checks if failed), None)
+    if problem:
+        raise ShipError(f"{app_arg}/{APP_FILE} is damaged: {problem}", fix="compile or bundle the app again")
+    return info
+
+
 def app_tree(ctx: Context, app_arg: str) -> Tree:
     """The tree of a shipped app, ready for ``require``: no neoc.toml involved."""
     app = (ctx.cwd / app_arg)
     info_path = app / APP_FILE
     if not info_path.is_file():
         raise ShipError(f"{app_arg} is not a compiled or bundled neoc app (it has no {APP_FILE})")
-    info = tomllib.loads(info_path.read_text())
+    info = _app_info(info_path, app_arg)
     lock = lockfile.read(app)
-    assert lock is not None
+    if lock is None:
+        raise ShipError(f"{app_arg} has no neoc.lock, so it is not a whole neoc app", fix="compile or bundle it again")
     host = ctx.host
     if info["kind"] == "compiled" and info["target"] != host.target:
         raise ShipError(f"{app_arg} was compiled for {info['target']}, and this machine is {host.target}", fix=f"compile it with --target {host.target}")

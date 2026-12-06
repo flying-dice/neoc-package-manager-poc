@@ -15,13 +15,14 @@ import sys
 from pathlib import Path
 
 from . import folder, project, ship
+from . import specifier as specs
 from .errors import NeocError
 from .runtime import DEFAULT_CPATH, DEFAULT_PATH, Env, require, search_paths
 from .solver import ROOT
 
 
 def _ask_stdin(prompt: str) -> str | None:
-    sys.stdout.write(prompt)
+    sys.stdout.write(specs.scrub(prompt))
     sys.stdout.flush()
     line = sys.stdin.readline()
     if line == "":
@@ -30,8 +31,18 @@ def _ask_stdin(prompt: str) -> str | None:
     return line
 
 
+class _UsageError(Exception):
+    """A command line argparse refused, with the usage line it would print."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # type: ignore[override]
+        # returned through run(), so the message is redacted like any other error, never printed as typed
+        raise _UsageError(self.format_usage() + f"{self.prog}: error: {message}")
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="neoc", description="neoc's module commands (reference implementation)")
+    p = _Parser(prog="neoc", description="neoc's module commands (reference implementation)")
     sub = p.add_subparsers(dest="command", required=True)
 
     a = sub.add_parser("add", help="add a module to the project, and allow its native code")
@@ -97,7 +108,12 @@ def _caller_key(tree, caller: str | None) -> str:
 
 
 def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: bool = False) -> tuple[int, list[str], str]:
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except _UsageError as error:
+        return 2, [], _redact(str(error), argv)  # which word was a source is unknown here: mask every one
+    sources = [args.source] if hasattr(args, "source") else []
+    sources += [word for word in argv if specs.looks_like_source(word)]  # one pasted where a name belongs
     ctx = project.make_context(cwd, env, ask)
     ctx.echo = echo
     try:
@@ -128,7 +144,21 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
             ship.bundle_app(ctx, args.out, args.vendor)
         return 0, ctx.out, ""
     except NeocError as error:
-        return 1, ctx.out, f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else "")
+        return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""), sources)
+    except OSError as error:  # what the system refused that no check above foresaw: a name too long, a full disk
+        where = f": {error.filename}" if error.filename else ""
+        return 1, ctx.out, _redact(f"error: {error.strerror or error}{where}", sources)
+
+
+def _redact(text: str, words: list[str]) -> str:
+    """``text`` with each of ``words`` masked (see ``specifier.mask``), so a token, password or query string typed
+    on the command line never reaches a terminal or a CI log. Only sources are passed once the command is known: a
+    module name such as simd_json@0.1.5 is not a secret and prints as typed."""
+    for word in words:
+        safe = specs.mask(word)
+        if safe != word and not specs.carries_no_secret(word):
+            text = text.replace(word, safe).replace(repr(word)[1:-1], repr(safe)[1:-1])
+    return "\n".join(specs.scrub(line) for line in text.split("\n"))
 
 
 def _require(ctx: project.Context, args) -> None:

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
-from .errors import SpecifierError
+from .errors import RequirementError, SpecifierError
 from .semver import Requirement
 
 FORGE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
@@ -152,8 +152,109 @@ def _reject_unsupported(text: str) -> None:
             raise SpecifierError(f"{text!r} has '//' after {forge}:", fix=f"write {forge}:{text.split('://', 1)[1]}")
 
 
+_KNOWN_PREFIX = re.compile(r"\s*(?:(?:https?|github\+https?|gitlab\+https?|git\+[a-z]+|git|ssh)://|(?:github|gitlab):|git@)", re.I)
+
+
+def mask(text: str) -> str:
+    """``text`` with anything that may be a secret replaced by ``***``, so it is safe to print or log: what an
+    address carries before its last "@" (a token, or user:password), and its query string. Generous on purpose: a
+    path holding "@" is masked too, which costs only detail in a message. A ``file:`` path carries no secret."""
+    if text.strip().lower().startswith("file:"):
+        return text
+    hidden = [False] * len(text)
+    known = _KNOWN_PREFIX.match(text)
+    start = known.end() if known else 0  # an unknown "scheme" may itself be a token: hide it with the rest
+    at = text.rfind("@", start)  # a version range never holds "@", so one after a "#" is still in a password
+    for i in range(start, max(at, start)):
+        hidden[i] = True
+    query = text.find("?", start)  # in a range too: a source carries no "?" anywhere
+    if query >= 0:
+        end = text.find("#", query)
+        for i in range(query + 1, end if end >= 0 else len(text)):
+            hidden[i] = True
+    out: list[str] = []
+    for i, char in enumerate(text):
+        if not hidden[i]:
+            out.append(char)
+        elif i == 0 or not hidden[i - 1]:
+            out.append("***")
+    return "".join(out)
+
+
+_ADDRESS = re.compile(r"\s*(?:https?|github\+https?|gitlab\+https?)://([^/?#]*)", re.I)
+
+
+def _clearly_secret_free(text: str) -> bool:
+    """Whether ``text`` is an address whose "@" can only be part of its path: its host part is a real host (so no
+    password hides behind an empty one, as in https:///user:password@host, or behind "host:"), with no "@" after a
+    "#" and no "?"."""
+    found = _ADDRESS.match(text)
+    if not found or "?" in text or "@" in text.partition("#")[2]:
+        return False
+    authority = found.group(1)
+    return authority.isascii() and bool(_HOST.match(authority.lower()))  # a real host: not empty, no "\\" or "@"
+
+
+def is_valid(text: str) -> bool:
+    """Whether ``text`` is a source neoc accepts; one that is never carries credentials or a query string."""
+    try:
+        _parse(text)
+    except (SpecifierError, RequirementError):
+        return False
+    return True
+
+
+def carries_no_secret(text: str) -> bool:
+    """Whether ``text`` can be printed as it is: a source neoc accepts, or an address whose "@" is in its path."""
+    return is_valid(text) or _clearly_secret_free(text)
+
+
+def looks_like_source(word: str) -> bool:
+    """Whether a word may be a source carrying a secret: it starts like a remote source, has a ":" before an "@",
+    or has a query string ("?" then "="). A module name such as simd_json@0.1.5 does not."""
+    if word.lower().startswith("file:"):
+        return False
+    return bool(_KNOWN_PREFIX.match(word)) or (":" in word.partition("@")[0] and "@" in word) or "=" in word.partition("?")[2]
+
+
+_WORD = re.compile(r"[^\s,()\[\]{}<>]+")
+_EDGES = "'\"`:;.!"
+
+
+def scrub(line: str) -> str:
+    """``line`` with every word in it that may be a source carrying a secret masked: the last guard before anything
+    neoc prints, whatever the message was built from (a neoc.lock, a dependency's name, an option's value)."""
+
+    def masked(found: re.Match) -> str:
+        word = found.group(0)
+        core = word.strip(_EDGES)
+        if not core or not looks_like_source(core) or carries_no_secret(core):
+            return word  # a source neoc accepts carries no secret, and prints as it is
+        at = word.index(core)
+        return word[:at] + mask(core) + word[at + len(core):]
+
+    return _WORD.sub(masked, line)
+
+
 def parse(text: str) -> Specifier:
-    """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input."""
+    """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input; its
+    message never carries a token, password or query string from ``text``: a refused source that may carry one is
+    explained from its masked form, so no message can quote what was hidden."""
+    try:
+        return _parse(text)
+    except (SpecifierError, RequirementError):  # a range after "#" is refused as a RequirementError
+        safe = mask(text)
+        if safe == text or _clearly_secret_free(text):
+            raise  # nothing to hide: the refusal names what is really wrong, with the source as typed
+    refusal: SpecifierError | RequirementError = SpecifierError(f"{safe!r} carries credentials or a query string", fix="remove them; neoc never stores or sends a secret in a source")
+    try:
+        _parse(safe)  # refuses it too: the mask keeps the "@" or "?" before what it hid
+    except (SpecifierError, RequirementError) as error:
+        refusal = error
+    raise refusal from None
+
+
+def _parse(text: str) -> Specifier:
     raw = text
     text = text.strip()
     if text == "":
@@ -185,7 +286,10 @@ def parse(text: str) -> Specifier:
     url_text = text[len(scheme) + 1 :] if forge else text
     if forge:
         url_text = "https:" + url_text
-    parts = urlsplit(url_text)
+    try:
+        parts = urlsplit(url_text)
+    except ValueError:  # an unclosed [ in the host, or a host that changes under Unicode normalisation
+        raise SpecifierError(f"{raw!r} has a host neoc cannot read", fix="write the host in plain ASCII, such as https://cdn.example.com/neoc/x/") from None
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise SpecifierError(
             f"{raw!r} contains credentials; tokens never go in a source (they end up in neoc.toml and logs)",
@@ -194,7 +298,13 @@ def parse(text: str) -> Specifier:
     if parts.query:
         raise SpecifierError(f"{raw!r} has a query string ('?…'), which a source cannot carry")
     host = (parts.hostname or "").lower()
-    port = parts.port if parts.port not in (None, 443) else None
+    try:
+        port = parts.port
+    except ValueError:
+        port = 0
+    if port == 0:
+        raise SpecifierError(f"{raw!r} has a port that is not a number from 1 to 65535")
+    port = None if port == 443 else port
     hostport = f"{host}:{port}" if port else host
     if not host or not _HOST.match(hostport):
         raise SpecifierError(f"{raw!r} has no valid host")
@@ -203,8 +313,8 @@ def parse(text: str) -> Specifier:
     has_fragment = "#" in url_text
 
     if forge:
-        if host == FORGE_HOSTS[forge]:
-            # github+https://github.com/o/r is just github:o/r
+        if hostport == FORGE_HOSTS[forge]:
+            # github+https://github.com/o/r is just github:o/r; on another port it is another server
             spec = parse(f"{forge}:{path.lstrip('/')}" + (f"#{fragment}" if has_fragment else ""))
             return Specifier(**{**spec.__dict__, "raw": raw})
         segments = _forge_path(forge, hostport, path.lstrip("/"), raw)
@@ -218,12 +328,14 @@ def _parse_https(raw: str, host: str, path: str, fragment: str, has_fragment: bo
     segments = [s for s in path.split("/") if s != ""]
     if any(s in (".", "..") for s in segments):
         raise SpecifierError(f"{raw!r} contains '.' or '..' in its path")
-    # a forge project's own page is that forge, not a folder
-    if host == "github.com" and len(segments) == 2:
-        spec = parse(f"github:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment and not fragment.startswith("sha256=") else ""))
-        return Specifier(**{**spec.__dict__, "raw": raw})
-    if host == "gitlab.com" and len(segments) >= 2 and "-" not in segments:
-        spec = parse(f"gitlab:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment and not fragment.startswith("sha256=") else ""))
+    # a forge project's own page is that forge, not a folder; its '#' part is a range, and a #sha256= pin is refused
+    forge = "github" if host == "github.com" and len(segments) == 2 else (
+        "gitlab" if host == "gitlab.com" and len(segments) >= 2 and "-" not in segments else None
+    )
+    if forge is not None:
+        if has_fragment:
+            _requirement_fragment(fragment.strip(), raw)
+        spec = parse(f"{forge}:{'/'.join(segments)}" + (f"#{fragment}" if has_fragment else ""))
         return Specifier(**{**spec.__dict__, "raw": raw})
     if not segments:
         raise SpecifierError(f"{raw!r} points at a site's root; point at the folder that holds the module's release files")

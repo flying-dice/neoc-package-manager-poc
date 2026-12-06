@@ -74,7 +74,7 @@ def parse_mirrors(table: dict, where: str) -> list[Mirror]:
     mirrors = []
     for prefix, url in table.items():
         if not isinstance(url, str) or not url.startswith("https://"):
-            raise SpecifierError(f"{where}: the mirror for {prefix!r} must be an https:// address")
+            raise SpecifierError(f"{where}: the mirror for {specifier.mask(prefix)!r} must be an https:// address")
         if prefix.startswith("file:"):
             raise SpecifierError(f"{where}: file: sources are local and cannot be mirrored")
         canonical = prefix
@@ -84,7 +84,7 @@ def parse_mirrors(table: dict, where: str) -> list[Mirror]:
             try:
                 canonical = specifier.parse(prefix).source_id()
             except SpecifierError as error:
-                raise SpecifierError(f"{where}: mirror prefix {prefix!r}: {error.message}") from None
+                raise SpecifierError(f"{where}: mirror prefix {error.message}") from None
         mirrors.append(Mirror(canonical, url.rstrip("/") + "/"))
     return mirrors
 
@@ -112,6 +112,8 @@ class Network:
         return abis.get(neoc, f"neoc-module/1 luau/0.705 mlua/0.12.2+neoc{neoc}")
 
     def _source(self, source_id: str) -> tuple[dict, str]:
+        from .specifier import mask
+
         mirror = choose_mirror(self.mirrors, source_id)
         place = mirror.url if mirror else host_of(source_id)
         entry = self.world.get("sources", {}).get(source_id)
@@ -119,7 +121,7 @@ class Network:
             served = self.world.get("mirrors", {}).get(mirror.url, {})
             if mirror.url not in self.world.get("mirrors", {}) or source_id in served.get("missing", []) or entry is None:
                 raise SourceError(
-                    f"the mirror {mirror.url} has no copy of {source_id}",
+                    f"the mirror {mask(mirror.url)} has no copy of {source_id}",
                     fix=f"add it to the mirror, or remove the mirror for {mirror.prefix}",
                 )
             return entry, mirror.url
@@ -248,8 +250,53 @@ class Network:
 def _read_toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text())
-    except tomllib.TOMLDecodeError as error:
-        raise SourceError(f"{path} is not valid TOML: {error}") from None
+    except (tomllib.TOMLDecodeError, *safepath.UNREADABLE) as error:
+        raise SourceError(f"{path} is not valid TOML: {safepath.why_unreadable(error)}") from None
+
+
+def _sources(value: object) -> bool:
+    """Whether ``value`` is a table of dependency names to sources, all text."""
+    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+def _project_of(root: Path) -> dict:
+    """A local module's neoc.toml (empty when there is none), refused with a reason when it is not what neoc reads."""
+    path = root / "neoc.toml"
+    data = _read_toml(path) if path.is_file() else {}
+    module = data.get("module", {})
+    checks = [
+        (not isinstance(module, dict), "[module] is not a table"),
+        (isinstance(module, dict) and not isinstance(module.get("name", ""), str), "its module name is not text"),
+        (not _sources(data.get("dependencies", {})), "[dependencies] is not a table of names to sources"),
+    ]
+    problem = next((message for failed, message in checks if failed), None)
+    if problem:
+        raise SourceError(f"{path} is damaged: {problem}")
+    return data
+
+
+def _manifest_of(root: Path) -> dict | None:
+    """An unpacked release archive's manifest.json, or None; refused with a reason when it is not what neoc reads."""
+    path = root / "manifest.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (json.JSONDecodeError, *safepath.UNREADABLE) as error:
+        raise SourceError(f"{path} is not valid JSON: {safepath.why_unreadable(error)}") from None
+    fields = data if isinstance(data, dict) else {}
+    checks = [
+        (not isinstance(data, dict), "it is not a JSON object"),
+        (not isinstance(fields.get("name"), str), "it has no name"),
+        (not safepath.is_relative_file(fields.get("library")), f"its library {fields.get('library')!r} is not a file in its folder"),
+        (not isinstance(fields.get("version", ""), str), "its version is not text"),
+        (not isinstance(fields.get("target", ""), str), "its target is not text"),
+        (not _sources(fields.get("dependencies", {})), "its dependencies are not a table of names to sources"),
+    ]
+    problem = next((message for failed, message in checks if failed), None)
+    if problem:
+        raise SourceError(f"{path} is damaged: {problem}", fix="unpack the release archive again")
+    return data
 
 
 def local_module_names(directory: str, host: Host) -> list[str]:
@@ -257,14 +304,13 @@ def local_module_names(directory: str, host: Host) -> list[str]:
     root = Path(directory)
     if not root.is_dir():
         raise SourceError(f"{directory} does not exist or is not a folder")
-    manifest = root / "manifest.json"
-    if manifest.is_file():
-        names = [json.loads(manifest.read_text())["name"]]
+    manifest = _manifest_of(root)
+    if manifest is not None:
+        names = [manifest["name"]]
     else:
         names = sorted({_library_name(p.name, host) for p in root.iterdir() if _library_name(p.name, host)})
-    if not manifest.is_file() and (root / "init.luau").is_file():
-        project = _read_toml(root / "neoc.toml") if (root / "neoc.toml").is_file() else {}
-        name = project.get("module", {}).get("name")
+    if manifest is None and (root / "init.luau").is_file():
+        name = _project_of(root).get("module", {}).get("name")
         if not name:
             raise SourceError(f"{directory} is a Luau module without a name", fix="add [module] name = \"…\" to its neoc.toml")
         names.append(name)
@@ -280,15 +326,36 @@ def _library_name(file_name: str, host: Host) -> str | None:
     return match[1] if match else None
 
 
+def local_library(directory: str, name: str, host: Host) -> Path | None:
+    """The library ``local_module`` would load for ``name`` from ``directory`` now, if there is one."""
+    root = Path(directory)
+    manifest = _manifest_of(root)
+    if manifest is not None:
+        library = root / manifest["library"]
+        return library if library.is_file() else None
+    return next((p for p in sorted(root.iterdir()) if _library_name(p.name, host) == name), None)
+
+
+def local_dependencies(directory: str) -> dict[str, str]:
+    """What the local module in ``directory`` says it needs, read the way ``local_module`` reads it."""
+    root = Path(directory)
+    declared = dict(_project_of(root).get("dependencies", {}))
+    manifest = _manifest_of(root)
+    if manifest is not None:
+        return dict(manifest.get("dependencies", {})) or declared
+    return declared
+
+
 def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
     """Read the local module ``name`` from ``directory``: an unpacked release archive, a build folder, or a Luau module."""
     root = Path(directory)
-    project = _read_toml(root / "neoc.toml") if (root / "neoc.toml").is_file() else {}
+    project = _project_of(root)
     deps = tuple((k, v) for k, v in project.get("dependencies", {}).items())
-    manifest = root / "manifest.json"
-    if manifest.is_file():
-        data = json.loads(manifest.read_text())
+    data = _manifest_of(root)
+    if data is not None:
         library = root / data["library"]
+        if not library.is_file():
+            raise SourceError(f"{root / 'manifest.json'} names the library {data['library']}, which is not in its folder", fix="unpack the release archive again")
         content = library.read_bytes()
         return ModuleRelease(
             name, "native", Version.parse(data["version"]) if data.get("version") else None,
@@ -297,7 +364,7 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
             local_dir=str(root),
         )
     if (root / "init.luau").is_file() and project.get("module", {}).get("name") == name:
-        files = tuple(sorted(f for f in (p.relative_to(root).as_posix() for p in root.rglob("*.luau")) if safepath.is_relative_file(f)))
+        files = _luau_files(root)
         return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), tree_sha256(root, files)),), files, str(root))
     ext = library_ext(host.target)
     matches = [p for p in root.iterdir() if _library_name(p.name, host) == name]
@@ -305,8 +372,28 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
         listed = ", ".join(sorted(p.name for p in matches))
         raise SourceError(f"{directory} has more than one library for {name} ({listed})", fix=f"keep one of them, such as neoc-{name}.{ext}")
     library = matches[0]
+    if not library.is_file():  # a folder, or a link to a device that would be read without end
+        raise SourceError(f"{library} is not a file neoc can read", fix="put the built library itself there")
     content = library.read_bytes()
     return ModuleRelease(name, "native", None, deps, (Build(host.target, _abi_in(content), str(library), sha256(content)),), local_dir=str(root))
+
+
+def _luau_files(root: Path) -> tuple[str, ...]:
+    """A local Luau module's files, as neoc copies them. A link (to a file or a folder) is refused rather than
+    followed out of the module, and so is a name neoc cannot store everywhere; a folder named like the store's mark
+    of a finished folder (``.complete``) is left out."""
+    files = []
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if any(part.lower() == ".complete" for part in rel.split("/")):
+            continue
+        if path.is_symlink() and (path.suffix == ".luau" or path.is_dir()):
+            raise SourceError(f"{path} is a link; neoc copies a local module's own files, never what a link points to", fix="replace the link with the file or folder itself")
+        if path.suffix == ".luau" and path.is_file():
+            if not safepath.is_relative_file(rel):
+                raise SourceError(f"{path} has a name neoc cannot store on every system", fix="rename it without ':' or '\\'")
+            files.append(rel)
+    return tuple(files)
 
 
 def _abi_in(content: bytes) -> str | None:

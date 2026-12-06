@@ -155,13 +155,18 @@ Feature: Require modules the way Lua does, with the dependency tree in front
     Then it loads "mods/v1-simd_json.dylib" through package.cpath
     And its entry point is luaopen_simd_json
 
-  Scenario: Requiring from a module that is not in the tree is refused
+  Scenario Outline: Requiring from a module that is not in the tree is refused
     Given github:acme/text-utils publishes
       | tag    | module     | kind |
       | v1.0.0 | text_utils | luau |
     And I ran "neoc add github:acme/text-utils"
-    When the code of nonexistent requires "text_utils"
-    Then it fails saying "no module nonexistent in the tree"
+    When the code of <caller> requires "text_utils"
+    Then it fails saying "no module <caller> in the tree"
+
+    Examples:
+      | caller            |
+      | nonexistent       |
+      | nonexistent@1.0.0 |
 
   Scenario: Two semicolons in LUA_CPATH add nothing when there is no default
     Given a native library "geo.dylib" built for neoc 0.2.0 is in "mods"

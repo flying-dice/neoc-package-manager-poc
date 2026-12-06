@@ -57,12 +57,14 @@ def run_neoc(context, command: str, answer: str | None = None) -> Result:
         capture_output=True,
         text=True,
     )
+    for printed in (proc.stdout, proc.stderr):  # input never crashes neoc, whatever the command says after
+        assert "Traceback (most recent call last)" not in printed, f"neoc crashed on {command}:\n{printed}"
     return Result(proc.returncode, proc.stdout, proc.stderr)
 
 
 def _snapshot(context):
     context.snapshot = {
-        name: (context.project / name).read_text() if (context.project / name).exists() else None
+        name: (context.project / name).read_bytes() if (context.project / name).is_file() else None
         for name in ("neoc.toml", "neoc.lock")
     }
     context.log.write_text("")
@@ -234,6 +236,20 @@ def file_contains(context, relative):
     path.write_text(context.text + "\n")
 
 
+@given('the file "{relative}" holds bytes that are not UTF-8 text')
+def not_utf8(context, relative):
+    path = _path(context, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"name = \"\xff\xfe\"\n")
+
+
+@given('the file "{relative}" is nested {depth:d} levels deep')
+def nested_file(context, relative, depth):
+    path = _path(context, relative)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(("[" * depth + "]" * depth) if path.suffix == ".json" else f"a = {'[' * depth}{']' * depth}\n")
+
+
 @given('the file "{relative}" exists')
 def file_exists(context, relative):
     path = _path(context, relative)
@@ -254,6 +270,7 @@ def replaced_by_link(context, relative, target):
     import shutil
 
     path = context.project / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     else:
@@ -320,9 +337,11 @@ def luau_module_copy(context, name, other, folder):
 def local_depends(context, folder, name, source):
     path = _path(context, folder) / "neoc.toml"
     text = path.read_text() if path.exists() else ""
+    line = f'{name} = "{source}"\n'
     if "[dependencies]" not in text:
         text += "\n[dependencies]\n"
-    path.write_text(text + f'{name} = "{source}"\n')
+    kept = [old for old in text.splitlines(keepends=True) if not old.startswith(f"{name} = ")]
+    path.write_text("".join(kept) + line)  # a module named again has its range changed
 
 
 @given('I am in the folder "{relative}"')
@@ -333,7 +352,8 @@ def in_folder(context, relative):
 
 @given('the folder "{relative}" was moved to "{target}"')
 def folder_moved(context, relative, target):
-    source, destination = _path(context, relative), context.project / target
+    source = Path(os.path.normpath(_path(context, relative)))
+    destination = Path(os.path.normpath(context.project / target))  # "..": the project itself may be what moves
     destination.parent.mkdir(parents=True, exist_ok=True)
     source.rename(destination)
     if context.cwd == source or source in context.cwd.parents:
@@ -507,6 +527,12 @@ def output_not_mentions(context, text):
     assert text not in result.out, f"did not expect {text!r} in the output" + _show(result)
 
 
+@then('nothing neoc printed shows "{text}"')
+def printed_nothing_of(context, text):
+    result = _result(context)
+    assert text not in result.out and text not in result.err, f"{text!r} was printed" + _show(result)
+
+
 @then("neoc.toml is")
 def toml_is(context):
     actual = (context.project / "neoc.toml").read_text()
@@ -516,14 +542,14 @@ def toml_is(context):
 @then("neoc.toml is unchanged")
 def toml_unchanged(context):
     path = context.project / "neoc.toml"
-    now = path.read_text() if path.exists() else None
-    assert now == context.snapshot.get("neoc.toml"), f"neoc.toml changed to:\n{now}"
+    now = path.read_bytes() if path.is_file() else None
+    assert now == context.snapshot.get("neoc.toml"), f"neoc.toml changed to:\n{now!r}"
 
 
 @then("neoc.lock is unchanged")
 def lock_unchanged(context):
     path = context.project / "neoc.lock"
-    now = path.read_text() if path.exists() else None
+    now = path.read_bytes() if path.is_file() else None
     assert now == context.snapshot.get("neoc.lock"), "neoc.lock changed"
 
 

@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import safepath, tomlout
-from .errors import IntegrityError, LockError
+from . import specifier as specs
+from .errors import IntegrityError, LockError, SourceError
 from .index import Host
 from .semver import Version
 from .solver import ROOT, Package, Resolution
@@ -114,6 +115,46 @@ class Lock:
                 return f"neoc.toml's {name} is {spec.source_id(base)}, and neoc.lock has it at {locked}"
         if self.abi != host.abi:
             return f"neoc.lock was written for neoc {self.neoc}, whose native modules differ from this neoc's ({host.neoc})"
+        # a local module that is broken is reported only when nothing else changed: if another change means
+        # resolving again, the broken module may no longer be needed, and resolving says so if it still is
+        broken: list[SourceError] = []
+        for _, p in sorted(self.packages.items()):
+            try:
+                reason = self._local_change(p, host) if p.is_local else None
+            except SourceError as error:
+                broken.append(error)
+                continue
+            if reason:
+                return reason
+        if broken:
+            raise broken[0]
+        return None
+
+    def _local_change(self, p: LockedPackage, host: Host) -> str | None:
+        """How a local module's own dependencies no longer match what neoc.lock resolved for it, if they do not."""
+        from . import specifier as specs
+        from .network import local_dependencies, local_library, local_module_names
+
+        if not Path(p.path).is_dir():
+            return f"{p.name}'s folder {p.path} has gone"
+        if p.kind == "luau" and p.name not in local_module_names(p.path, host):
+            raise SourceError(f"{p.path} no longer holds the Luau module {p.name}", fix=f"put its init.luau and its neoc.toml's [module] name = \"{p.name}\" back")
+        gone = next((b.file for b in p.builds if p.kind == "native" and not Path(b.file).is_file()), None)
+        if gone is not None:
+            if local_library(p.path, p.name, host) is None:
+                raise SourceError(f"{p.name}'s library ({gone}) has gone", fix=f"rebuild it, or put a library for {p.name} in {p.path}")
+            return f"{p.name}'s library {gone} has gone"
+        declared = local_dependencies(p.path)
+        for name in sorted(set(declared) | set(p.dependencies)):
+            if name not in declared:
+                return f"{p.name} no longer needs {name}"
+            if name not in p.dependencies:
+                return f"{p.name} now needs {name}"
+            spec = specs.parse(declared[name])
+            target = self.packages[p.dependencies[name]]
+            fits = spec.requirement is None or target.is_local or spec.requirement.matches(Version.parse(target.version))
+            if spec.source_id(p.path) != target.source or not fits:
+                return f"{p.name} now needs {name} = {declared[name]!r}"
         return None
 
 
@@ -232,8 +273,8 @@ def loads(text: str, where: str, base: str) -> Lock:
     to = _Absolute(base)
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise LockError(f"{where} is damaged ({error})", fix="delete it and run neoc install to write it again") from None
+    except (tomllib.TOMLDecodeError, RecursionError) as error:
+        raise LockError(f"{where} is damaged ({safepath.why_unreadable(error)})", fix="delete it and run neoc install to write it again") from None
     if data.get("version") != FORMAT:
         raise LockError(f"{where} is format {data.get('version')!r}, which this neoc does not read", fix="upgrade neoc, or delete it and run neoc install")
     damaged = lambda problem: LockError(f"{where} is damaged: {problem}", fix="delete it and run neoc install")  # noqa: E731
@@ -319,6 +360,7 @@ def _unsafe(p: LockedPackage) -> str | None:
     outside = next((f for f in p.luau_files if not safepath.is_relative_file(f)), None)
     checks = [
         (not safepath.is_module_name(p.name), f"is named {p.name!r}, which is not a module name"),
+        (not (p.source.startswith("file:") or specs.is_valid(p.source)), "comes from a source neoc does not accept"),
         (outside is not None, f"lists the file {outside!r}, which is not a path inside the module"),
         (any(not safepath.is_sha256(b.sha256) for b in p.builds), "has a build whose sha256 is not a sha256 checksum"),
     ]
@@ -355,7 +397,15 @@ class _Absolute(_Portable):
 
 def read(directory: Path) -> Lock | None:
     path = directory / FILE
-    return loads(path.read_text(), str(path), str(directory)) if path.is_file() else None
+    if not (path.exists() or path.is_symlink()):
+        return None
+    if not path.is_file():  # a folder, a dead link, or a link to a device that would be read without end
+        raise LockError(f"{path} is damaged: it is not a file neoc can read", fix="delete it and run neoc install")
+    try:
+        text = path.read_text()
+    except safepath.UNREADABLE as error:  # not UTF-8 text
+        raise LockError(f"{path} is damaged: {safepath.why_unreadable(error)}", fix="delete it and run neoc install") from None
+    return loads(text, str(path), str(directory))
 
 
 def write(directory: Path, lock: Lock) -> None:
