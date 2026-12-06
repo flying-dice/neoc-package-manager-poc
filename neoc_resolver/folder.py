@@ -195,12 +195,15 @@ def _place_tree(source: Path, destination: Path) -> None:
     holder = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".neoc-"))
     try:
         shutil.copytree(source, holder / "new", ignore=shutil.ignore_patterns(".complete"))
-        if destination.exists() or destination.is_symlink():
+        moved = destination.exists() or destination.is_symlink()
+        if moved:
             os.rename(destination, holder / "old")
-        os.rename(holder / "new", destination)
-        shutil.rmtree(holder)  # only once the new copy is in place does the old one go
+        try:
+            os.rename(holder / "new", destination)
+        finally:  # if the new copy could not be put in place, the old one goes back
+            if moved and not (destination.exists() or destination.is_symlink()): os.rename(holder / "old", destination)  # noqa: E701
     finally:
-        shutil.rmtree(holder / "new", ignore_errors=True)
+        shutil.rmtree(holder, ignore_errors=True)
 
 
 def _delete(path: Path) -> None:

@@ -26,10 +26,10 @@ def is_sha256(text: object) -> bool:
 
 def is_relative_file(text: object) -> bool:
     """A path to a file below a folder, written with ``/``: no root, drive, ``..``, ``.`` or empty part, and no
-    ``.complete`` part, which is the store's mark of a finished folder."""
+    ``.complete`` part in any letter case, which is the store's mark of a finished folder."""
     if not isinstance(text, str) or not text or "\\" in text or ":" in text or "\x00" in text:
         return False
-    return not PurePosixPath(text).is_absolute() and all(part not in ("", ".", "..", ".complete") for part in text.split("/"))
+    return not PurePosixPath(text).is_absolute() and all(part.lower() not in ("", ".", "..", ".complete") for part in text.split("/"))
 
 
 def is_entry_name(text: object) -> bool:

@@ -297,7 +297,7 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
             local_dir=str(root),
         )
     if (root / "init.luau").is_file() and project.get("module", {}).get("name") == name:
-        files = tuple(sorted(str(p.relative_to(root)) for p in root.rglob("*.luau")))
+        files = tuple(sorted(f for f in (p.relative_to(root).as_posix() for p in root.rglob("*.luau")) if safepath.is_relative_file(f)))
         return ModuleRelease(name, "luau", None, deps, (Build("any", None, str(root), tree_sha256(root, files)),), files, str(root))
     ext = library_ext(host.target)
     matches = [p for p in root.iterdir() if _library_name(p.name, host) == name]

@@ -85,8 +85,11 @@ def _publish(staging: Path, out: Path) -> None:
     if out.exists():
         holder = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.old-"))
         os.rename(out, holder / out.name)
-        os.rename(staging, out)
-        shutil.rmtree(holder)
+        try:
+            os.rename(staging, out)
+        finally:  # if the new app could not be put in place, the old one goes back
+            if not out.exists(): os.rename(holder / out.name, out)  # noqa: E701
+            shutil.rmtree(holder, ignore_errors=True)
     else:
         os.rename(staging, out)
 
@@ -96,10 +99,10 @@ def _building(out: Path, out_arg: str) -> Iterator[Path]:
     staging = _staging(out, out_arg)
     try:
         yield staging
+        _publish(staging, out)
     except BaseException:
-        shutil.rmtree(staging)
+        shutil.rmtree(staging, ignore_errors=True)
         raise
-    _publish(staging, out)
 
 
 def compile_app(ctx: Context, target: str, out_arg: str) -> None:
