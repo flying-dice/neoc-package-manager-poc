@@ -103,7 +103,7 @@ def _document(manifest: Manifest) -> tomlkit.TOMLDocument:
 
 
 def _keep(manifest: Manifest, document: tomlkit.TOMLDocument, dependencies: dict[str, str], allow: list[str]) -> None:
-    text = tomlkit.dumps(document)
+    text = tomlkit.dumps(document).lstrip("\n")
     data = tomllib.loads(text)
     assert data.get("dependencies", {}) == dependencies and data.get("allow", []) == allow, text
     manifest.text = text
@@ -134,7 +134,9 @@ def remove_dependency(manifest: Manifest, name: str) -> None:
 
 def set_allow(manifest: Manifest, names: list[str]) -> None:
     document = _document(manifest)
-    if "allow" in document:
+    if not names:
+        document.remove("allow")  # no permissions left: the key goes too
+    elif "allow" in document:
         document["allow"] = names
     else:
         _insert_before_tables(document, "allow", names)

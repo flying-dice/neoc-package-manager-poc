@@ -93,7 +93,8 @@ def sync(ctx: Context, manifest: manifests.Manifest, locked: bool = False) -> lo
     prefs = lock.preferred() if lock else {}
     resolution = _resolve(ctx, manifest, manifest.dependencies, prefs)
     new = lockfile.from_resolution(resolution, ctx.host, manifest.dependencies, lock.grants if lock else {}, lock)
-    _report_changes(ctx, lock, new, resolution)
+    dropped = _drop_permissions(manifest, lock, new)
+    _report_changes(ctx, lock, new, resolution, dropped)
     lockfile.write(directory, new)
     return new
 
@@ -110,7 +111,19 @@ def tree_for(ctx: Context, manifest: manifests.Manifest, lock: lockfile.Lock) ->
     return Tree(modules, lock.edges(), list(manifest.allow), dict(lock.grants))
 
 
-def _report_changes(ctx: Context, old: lockfile.Lock | None, new: lockfile.Lock, resolution: Resolution | None) -> None:
+def _drop_permissions(manifest: manifests.Manifest, old: lockfile.Lock | None, new: lockfile.Lock) -> set[str]:
+    """Take out of ``allow`` the permissions neoc gave for native modules the new tree no longer has, and save
+    neoc.toml if that changed it. Names the user allowed without neoc's prompt are left alone."""
+    dropped = set(old.grants if old else {}) - set(new.grants)
+    if dropped & set(manifest.allow):
+        manifests.set_allow(manifest, [a for a in manifest.allow if a not in dropped])
+        manifest.save()
+    return dropped
+
+
+def _report_changes(
+    ctx: Context, old: lockfile.Lock | None, new: lockfile.Lock, resolution: Resolution | None, dropped: set[str]
+) -> None:
     before = {} if old is None else {p.key: p for p in old.packages.values()}
     after = {p.key: p for p in new.packages.values()}
     gone = [before[k] for k in sorted(before) if k not in after]
@@ -124,7 +137,7 @@ def _report_changes(ctx: Context, old: lockfile.Lock | None, new: lockfile.Lock,
     for package in came:
         ctx.say(f"Added {package.name} {package.version} ({package.kind})")
     for package in gone:
-        ctx.say(f"Removed {package.name} {package.version}")
+        ctx.say(f"Removed {package.name} {package.version}" + (", and its permission" if package.name in dropped else ""))
     if resolution is not None:
         for note in resolution.notes:
             ctx.say(f"note: {note}")
@@ -258,10 +271,8 @@ def remove(ctx: Context, name: str) -> None:
     resolution = _resolve(ctx, manifest, deps, lock.preferred() if lock else {})
     new = lockfile.from_resolution(resolution, ctx.host, deps, lock.grants if lock else {}, lock)
     manifests.remove_dependency(manifest, name)
-    dropped = sorted(set(lock.grants if lock else {}) - set(new.grants))
-    if dropped:
-        manifests.set_allow(manifest, [a for a in manifest.allow if a not in dropped])
     manifest.save()
+    dropped = _drop_permissions(manifest, lock, new)
     lockfile.write(Path(manifest.directory), new)
     before = lock.packages if lock else {}
     for key in sorted(set(before) - set(new.packages)):
@@ -292,8 +303,9 @@ def update(ctx: Context, names: list[str], yes: bool = False) -> None:
     if pending:
         manifests.set_allow(manifest, list(dict.fromkeys(manifest.allow + [p.name for p in pending])))
         manifest.save()
+    dropped = _drop_permissions(manifest, lock, new)
     before = len(ctx.out)
-    _report_changes(ctx, lock, new, resolution)
+    _report_changes(ctx, lock, new, resolution, dropped)
     if len(ctx.out) == before:
         ctx.say("Everything is up to date")
     lockfile.write(Path(manifest.directory), new)
