@@ -698,6 +698,12 @@ def file_still_there(context, relative):
     assert _path(context, relative).is_file(), f"{relative} is gone" + _show(_result(context))
 
 
+@then('the file "{relative}" no longer says "{text}"')
+def file_no_longer_says(context, relative, text):
+    content = _path(context, relative).read_text()
+    assert text not in content, f"{relative} still holds {content!r}" + _show(_result(context))
+
+
 @then('there is no file "{relative}"')
 def no_file(context, relative):
     assert not _path(context, relative).exists(), f"{relative} exists" + _show(_result(context))

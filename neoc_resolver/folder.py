@@ -134,7 +134,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         installed = store.install(p, build, network, ctx.host.target, fetched)
         previous = managed.get(p.name)
         same = previous is not None and previous.get("sha256") == build.sha256
-        unchanged = same and _intact(folder, p, build.sha256, plan[p.name][0])
+        unchanged = same and _intact(folder, p, build.sha256, plan[p.name][0], installed.root)
         if not unchanged:
             if p.kind == "native":
                 assert installed.library is not None
@@ -171,12 +171,19 @@ def _spec_for(p: lockfile.LockedPackage) -> str:
     return p.source
 
 
-def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str) -> bool:
-    """Whether what neoc put in the folder for ``p`` is all still there: a library unchanged, a Luau module's files."""
+def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str, stored: Path) -> bool:
+    """Whether what neoc put in the folder for ``p`` is still as it left it: the library, or each Luau file, unchanged."""
     path = folder / entry
     if p.kind == "native":
-        return path.is_file() and not path.is_symlink() and sha256(path.read_bytes()) == sha
-    return path.is_dir() and not path.is_symlink() and all((path / f).is_file() for f in p.luau_files)
+        return _same_file(path) and sha256(path.read_bytes()) == sha
+    return path.is_dir() and not path.is_symlink() and all(
+        _same_file(path / f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_files
+    )
+
+
+def _same_file(path: Path) -> bool:
+    """Whether ``path`` is a plain file, not a link to one."""
+    return path.is_file() and not path.is_symlink()
 
 
 def _place_file(source: Path, destination: Path) -> None:

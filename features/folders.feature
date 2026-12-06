@@ -245,6 +245,17 @@ Feature: Keep modules in a folder on package.cpath, without a project
       Repaired simd_json 0.2.1 → mods/neoc-simd_json.dylib
       """
 
+  Scenario: Installing again puts back a Luau file that was changed in the folder
+    Given I ran "neoc module install github:acme/http-client --into mods"
+    And someone edited "mods/http_client/util.luau", replacing "util.luau" with "util.luau, edited by hand"
+    When I run "neoc module install github:acme/http-client --into mods"
+    Then it succeeds
+    And the output says
+      """
+      Repaired http_client 2.0.1 → mods/http_client
+      """
+    And the file "mods/http_client/util.luau" no longer says "edited by hand"
+
   Scenario: A module that turns from Luau into native code leaves no Luau files to shadow its library
     Given github:acme/tools publishes
       | tag    | module | kind   |
