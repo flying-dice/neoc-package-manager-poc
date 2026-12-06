@@ -69,6 +69,8 @@ Feature: Say where a module comes from with a full source
       | https://cdn.example.com/neoc/x-?token=Secret-Marker-7      | has a query string                     |
       | github:acme/x#Secret-Marker-7@y                            | 'github:***@y'                         |
       | github:acme/x#^1.0?token=Secret-Marker-7                   | '^1.0?***' is not a version comparator |
+      | https:///me:Secret-Marker-7@cdn.example.com/neoc/x/        | 'https://***@cdn.example.com/neoc/x/' contains credentials |
+      | https://\/me:Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/' contains credentials |
       | Secret-Marker-7:x@github.com/acme/x                        | '***@github.com/acme/x' has no source type |
       | github:Secret-Marker-7:x@acme/x                            | 'github:***@acme/x'                    |
       | Secret-Marker-7://x@cdn.example.com/neoc/x/                | '***@cdn.example.com/neoc/x/' has no source type |

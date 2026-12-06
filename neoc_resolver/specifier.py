@@ -185,14 +185,14 @@ _ADDRESS = re.compile(r"\s*(?:https?|github\+https?|gitlab\+https?)://([^/?#]*)"
 
 
 def _clearly_secret_free(text: str) -> bool:
-    """Whether ``text`` is an address whose "@" can only be part of its path: none in its host part, none after a
-    "#", no "?", and a port (if any) that is digits, so no password with a "/" in it hides behind a "host:"."""
+    """Whether ``text`` is an address whose "@" can only be part of its path: its host part is a real host (so no
+    password hides behind an empty one, as in https:///user:password@host, or behind "host:"), with no "@" after a
+    "#" and no "?"."""
     found = _ADDRESS.match(text)
     if not found or "?" in text or "@" in text.partition("#")[2]:
         return False
     authority = found.group(1)
-    _, colon, port = authority.rpartition(":")
-    return "@" not in authority and (not colon or port.isdigit())
+    return authority.isascii() and bool(_HOST.match(authority.lower()))  # a real host: not empty, no "\\" or "@"
 
 
 def is_valid(text: str) -> bool:
