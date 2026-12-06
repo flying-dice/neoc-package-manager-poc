@@ -100,6 +100,7 @@ Feature: Choose versions with Cargo's ranges
       | *, ^1     | is not a version comparator             |
       | 1.2.x-beta | has a prerelease or build after a wildcard |
       | ^18446744073709551616 | is larger than a version number can be |
+      | >=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1,>=1 | has more than 32 comparators |
 
   Scenario: Build metadata is kept but never decides which version is newer
     Given github:acme/stamped publishes

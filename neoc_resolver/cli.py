@@ -31,8 +31,18 @@ def _ask_stdin(prompt: str) -> str | None:
     return line
 
 
+class _UsageError(Exception):
+    """A command line argparse refused, with the usage line it would print."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # type: ignore[override]
+        # returned through run(), so the message is redacted like any other error, never printed as typed
+        raise _UsageError(self.format_usage() + f"{self.prog}: error: {message}")
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="neoc", description="neoc's module commands (reference implementation)")
+    p = _Parser(prog="neoc", description="neoc's module commands (reference implementation)")
     sub = p.add_subparsers(dest="command", required=True)
 
     a = sub.add_parser("add", help="add a module to the project, and allow its native code")
@@ -98,7 +108,10 @@ def _caller_key(tree, caller: str | None) -> str:
 
 
 def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: bool = False) -> tuple[int, list[str], str]:
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except _UsageError as error:
+        return 2, [], _redact(str(error))
     ctx = project.make_context(cwd, env, ask)
     ctx.echo = echo
     try:
@@ -132,10 +145,12 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
         return 1, ctx.out, _redact(f"error: {error.message}" + (f"\n  fix: {error.fix}" if error.fix else ""))
 
 
-# what is written between a scheme's "//" and "@" (a token, or user:password), or user:password@ with no scheme
-_USERINFO = re.compile(r"(?<=//)[^\s/'\"@]+@|(?<![\w.:/-])[^\s/'\"@:]+:[^\s/'\"@]+@")
-
-
+# a word holding an "@": everything before its last "@" may be a token or user:password, after a "scheme://" or,
+# with no scheme, when what follows the "@" is an address (it has a "/"), so "simd_json@0.1.5" is left alone
+_USERINFO = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s'\"]*@(?=[^\s'\"@]*(?:[\s'\"]|$))"
+    r"|(?<![^\s'\"])[^\s'\"]*@(?=[^\s'\"@]*/[^\s'\"@]*(?:[\s'\"]|$))"
+)
 # an address's query string, where a signed URL carries its token
 _QUERY = re.compile(r"(?<=[\w/])\?[^\s'\"#]+")
 
@@ -143,7 +158,7 @@ _QUERY = re.compile(r"(?<=[\w/])\?[^\s'\"#]+")
 def _redact(text: str) -> str:
     """``text`` with credentials and query strings in addresses hidden, so a pasted token never reaches a terminal or
     a CI log."""
-    return _QUERY.sub("?***", _USERINFO.sub("***@", text))
+    return _QUERY.sub("?***", _USERINFO.sub(lambda m: (m["scheme"] or "") + "***@", text))
 
 
 def _require(ctx: project.Context, args) -> None:

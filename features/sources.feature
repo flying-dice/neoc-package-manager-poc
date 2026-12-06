@@ -60,6 +60,14 @@ Feature: Say where a module comes from with a full source
       | git+https://me:Secret-Marker-7@github.com/acme/x           | is a git source                        |
       | me:Secret-Marker-7@cdn.example.com/neoc/x/                 | unknown source type 'me:'              |
       | https://cdn.example.com/neoc/x/?token=Secret-Marker-7      | 'https://cdn.example.com/neoc/x/?***' has a query string |
+      | https://me:p@Secret-Marker-7@cdn.example.com/neoc/x/       | contains credentials                   |
+      | https://me:pa/Secret-Marker-7@cdn.example.com/neoc/x/      | 'https://***@cdn.example.com/neoc/x/'  |
+      | Secret-Marker-7@cdn.example.com/neoc/x/                    | has no source type                     |
+
+  Scenario: A mistyped command line never prints the credentials in it
+    When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    Then it fails saying "unrecognized arguments: https://***@cdn.example.com/neoc/x/"
+    And nothing neoc printed shows "Secret-Marker-7"
 
   Scenario Outline: A source that is malformed is refused
     When I run "neoc add '<source>'"
@@ -74,9 +82,12 @@ Feature: Say where a module comes from with a full source
       | gitlab:acme                           | expected group/project after gitlab:                              |
       | https://cdn.example.com/              | points at a site's root                                           |
       | https://cdn.example.com/neoc/?v=1     | has a query string                                                |
-      | https://cdn.example.com:http/neoc/x/  | has a port that is not a number from 0 to 65535                   |
-      | https://cdn.example.com:99999/neoc/x/ | has a port that is not a number from 0 to 65535                   |
-      | github+https://github.com:x/acme/x    | has a port that is not a number from 0 to 65535                   |
+      | https://cdn.example.com:http/neoc/x/  | has a port that is not a number from 1 to 65535                   |
+      | https://cdn.example.com:99999/neoc/x/ | has a port that is not a number from 1 to 65535                   |
+      | github+https://github.com:x/acme/x    | has a port that is not a number from 1 to 65535                   |
+      | https://github.com:0/acme/x           | has a port that is not a number from 1 to 65535                   |
+      | https://[::1/neoc/x/                  | has a host neoc cannot read                                       |
+      | https://exa℀mple.com/neoc/x/          | has a host neoc cannot read                                       |
       | https://cdn.example.com/a/../b/       | contains '.' or '..' in its path                                  |
       | file://fileserver/share/my-mod        | file:// names host 'fileserver'; only local paths are supported   |
       | file:mods\\my-mod                     | uses backslashes                                                  |

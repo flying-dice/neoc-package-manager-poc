@@ -185,7 +185,10 @@ def parse(text: str) -> Specifier:
     url_text = text[len(scheme) + 1 :] if forge else text
     if forge:
         url_text = "https:" + url_text
-    parts = urlsplit(url_text)
+    try:
+        parts = urlsplit(url_text)
+    except ValueError:  # an unclosed [ in the host, or a host that changes under Unicode normalisation
+        raise SpecifierError(f"{raw!r} has a host neoc cannot read", fix="write the host in plain ASCII, such as https://cdn.example.com/neoc/x/") from None
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise SpecifierError(
             f"{raw!r} contains credentials; tokens never go in a source (they end up in neoc.toml and logs)",
@@ -195,9 +198,12 @@ def parse(text: str) -> Specifier:
         raise SpecifierError(f"{raw!r} has a query string ('?…'), which a source cannot carry")
     host = (parts.hostname or "").lower()
     try:
-        port = parts.port if parts.port not in (None, 443) else None
+        port = parts.port
     except ValueError:
-        raise SpecifierError(f"{raw!r} has a port that is not a number from 0 to 65535") from None
+        port = 0
+    if port == 0:
+        raise SpecifierError(f"{raw!r} has a port that is not a number from 1 to 65535")
+    port = None if port == 443 else port
     hostport = f"{host}:{port}" if port else host
     if not host or not _HOST.match(hostport):
         raise SpecifierError(f"{raw!r} has no valid host")
