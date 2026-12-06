@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import tomlout
+from . import safepath, tomlout
 from .errors import LockError
 from .index import Host
 from .semver import Version
@@ -195,6 +195,9 @@ def loads(text: str, where: str = FILE) -> Lock:
             path=raw.get("path", ""), luau_files=list(raw.get("luau_files", [])),
             dependencies=dict(raw.get("dependencies", {})), builds=builds,
         )
+        problem = _unsafe(p)
+        if problem:
+            raise LockError(f"{where} is damaged: package {p.key!r} {problem}", fix="delete it and run neoc install")
         packages[p.key] = p
     lock = Lock(data.get("neoc", ""), data.get("abi", ""), dict(data.get("dependencies", {})), dict(data.get("resolved", {})), packages, dict(data.get("grants", {})))
     for requirer, deps in lock.edges().items():
@@ -202,6 +205,17 @@ def loads(text: str, where: str = FILE) -> Lock:
             if key not in packages:
                 raise LockError(f"{where} is damaged: {requirer} needs {name} as {key!r}, which it does not list", fix="delete it and run neoc install")
     return lock
+
+
+def _unsafe(p: LockedPackage) -> str | None:
+    """Why a package's names could reach outside the store or a shipped app, if they could."""
+    outside = next((f for f in p.luau_files if not safepath.is_relative_file(f)), None)
+    checks = [
+        (not safepath.is_module_name(p.name), f"is named {p.name!r}, which is not a module name"),
+        (outside is not None, f"lists the file {outside!r}, which is not a path inside the module"),
+        (any(not safepath.is_sha256(b.sha256) for b in p.builds), "has a build whose sha256 is not a sha256 checksum"),
+    ]
+    return next((message for failed, message in checks if failed), None)
 
 
 def read(directory: Path) -> Lock | None:

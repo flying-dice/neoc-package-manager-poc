@@ -67,6 +67,7 @@ Each choice takes the workable part of one of the above and leaves out the painf
 | `file:` modules are live; a published module cannot depend on a path | `local-modules.feature` |
 | Folder installs: one version per name, never overwrite unmanaged files, sidecar files | `folders.feature` |
 | `compile` and `bundle` freeze the tree | `shipping.feature` |
+| Names and paths from an index, `neoc.lock` or a folder note must stay inside where neoc writes them; a release that breaks this is skipped with a note, a file that breaks it is damaged; deleting never follows a link | `untrusted-input.feature` |
 
 ## 4. Open questions found while building this
 

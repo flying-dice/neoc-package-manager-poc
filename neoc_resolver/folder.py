@@ -18,6 +18,7 @@ import shutil
 from pathlib import Path
 
 from . import lock as lockfile
+from . import safepath
 from . import specifier as specs
 from .errors import FolderError
 from .index import library_ext
@@ -37,13 +38,23 @@ def sidecar_name(name: str) -> str:
     return f"neoc-{name}.toml"
 
 
-def read_folder(folder: Path) -> tuple[dict[str, dict], list[str]]:
-    """The modules neoc installed in ``folder`` (by name), and the files in it that neoc did not put there."""
+def read_folder(folder: Path, label: str) -> tuple[dict[str, dict], list[str]]:
+    """The modules neoc installed in ``folder`` (by name), and the files in it that neoc did not put there.
+
+    A note that names something outside the folder is refused before anything in the folder is changed."""
     managed: dict[str, dict] = {}
     if not folder.is_dir():
         return managed, []
     for side in sorted(folder.glob("neoc-*.toml")):
         data = tomllib.loads(side.read_text())
+        outside = next((f for f in data.get("files", []) if not safepath.is_entry_name(f)), None)
+        checks = [
+            (not safepath.is_module_name(data["name"]), f"it names the module {data['name']!r}, which is not a module name"),
+            (outside is not None, f"it lists {outside!r}, which is not a file in the folder"),
+        ]
+        problem = next((message for failed, message in checks if failed), None)
+        if problem:
+            raise FolderError(f"{label.rstrip('/')}/{side.name} is damaged: {problem}", fix=f"delete {side.name} and the files it installed, then install again")
         managed[data["name"]] = data
     owned = {sidecar_name(n) for n in managed} | {f for d in managed.values() for f in d.get("files", [])}
     unmanaged = sorted(
@@ -63,7 +74,7 @@ def install_into(ctx: Context, text: str, folder_arg: str, module: str | None = 
         if len(names) != 1:
             raise FolderError(f"{spec.source_id(str(ctx.cwd))} has several modules: {', '.join(sorted(names))}", fix=f"add --module {sorted(names)[0]}")
         module = next(iter(names))
-    managed, unmanaged = read_folder(folder)
+    managed, unmanaged = read_folder(folder, folder_arg)
     roots = {n: d["spec"] for n, d in managed.items() if d.get("requested")}
     source = spec.source_id(str(ctx.cwd))
     if module in managed and managed[module]["source"] != source:
@@ -156,17 +167,18 @@ def _spec_for(p: lockfile.LockedPackage) -> str:
 
 
 def _delete(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path)
-    elif path.exists():
+    """Remove a file or folder neoc put in a folder. A link is removed itself; what it points to is never touched."""
+    if path.is_symlink() or path.is_file():
         path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
 
 
 def list_folder(ctx: Context, folder_arg: str) -> None:
     folder = (ctx.cwd / folder_arg)
     if not folder.is_dir():
         raise FolderError(f"{folder_arg} is not a folder")
-    managed, unmanaged = read_folder(folder)
+    managed, unmanaged = read_folder(folder, folder_arg)
     for name, d in managed.items():
         how = "requested" if d.get("requested") else "needed by " + ", ".join(
             sorted(n for n, other in managed.items() if name in other.get("dependencies", {}))
@@ -183,7 +195,7 @@ def init_from(ctx: Context, folder_arg: str) -> None:
 
     if (ctx.cwd / manifests.FILE).exists():
         raise FolderError(f"{manifests.FILE} already exists here", fix="add the folder's modules to it with neoc add")
-    managed, unmanaged = read_folder(ctx.cwd / folder_arg)
+    managed, unmanaged = read_folder(ctx.cwd / folder_arg, folder_arg)
     requested = {n: d for n, d in managed.items() if d.get("requested")}
     if not requested:
         raise FolderError(f"{folder_arg} has no modules installed by neoc", fix="neoc init --from needs the neoc-<name>.toml files neoc module install writes")

@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import safepath
 from .errors import SourceError, SpecifierError, VersionError
 from .index import Build, Host, ModuleRelease, Release, library_ext
 from .semver import Version
@@ -153,6 +154,13 @@ class Network:
         modules: dict[str, ModuleRelease] = {}
         problem = "it has no neoc-release.json" if data.get("no_index") else None
         for m in data.get("modules", []):
+            if not safepath.is_module_name(m["name"]):
+                problem = f"its neoc-release.json names a module {m['name']!r}, which is not a module name"
+                continue
+            outside = next((f for f in m.get("files", []) if not safepath.is_relative_file(f)), None)
+            if outside is not None:
+                problem = f"its neoc-release.json lists the file {outside!r} for {m['name']}, which is not a path inside the module"
+                continue
             try:
                 version = Version.parse(m["version"])
             except VersionError as error:

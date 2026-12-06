@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 
 from . import lock as lockfile
+from . import safepath
 from . import manifest as manifests
 from .errors import ShipError
 from .index import Host, library_ext
@@ -43,8 +44,9 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
         shutil.copyfile(installed.library, folder / f"neoc-{package.name}.{library_ext(target)}")
     else:
         for file in package.luau_files or ["init.luau"]:
-            (folder / file).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(installed.root / file, folder / file)
+            destination = safepath.inside(folder, file)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(installed.root / file, destination)
     return f"lib/{build.sha256}"
 
 

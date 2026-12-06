@@ -17,6 +17,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import safepath
 from .errors import IntegrityError
 from .index import Host, library_ext
 from .lock import Lock, LockedBuild, LockedPackage
@@ -73,7 +74,7 @@ class Store:
             (temp / f"neoc-{package.name}.{library_ext(target)}").write_bytes(data)
         else:
             for file in package.luau_files or ["init.luau"]:
-                path = temp / file
+                path = safepath.inside(temp, file)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"-- {package.name} {package.version}: {file}\n")
         (temp / ".complete").write_text(package.key + "\n")

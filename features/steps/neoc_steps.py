@@ -236,6 +236,26 @@ def file_exists(context, relative):
     path.write_text("-- a file\n")
 
 
+@given('someone edited "{relative}", replacing "{old}" with "{new}"')
+def edited_file(context, relative, old, new):
+    path = _path(context, relative)
+    text = path.read_text()
+    assert old in text, f"{relative} does not contain {old!r}:\n{text}"
+    path.write_text(text.replace(old, new))
+
+
+@given('"{relative}" was replaced by a link to "{target}"')
+def replaced_by_link(context, relative, target):
+    import shutil
+
+    path = context.project / relative
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+    path.symlink_to(target, target_is_directory=True)
+
+
 @given('a native library "{file}" built for neoc {version} is in "{folder}"')
 def native_library(context, file, version, folder):
     path = _path(context, folder) / file
@@ -544,6 +564,16 @@ def folder_holds_files(context, relative):
     have = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
     want = sorted(line.strip() for line in context.text.splitlines() if line.strip())
     assert have == want, f"{relative} holds {have}"
+
+
+@then('the file "{relative}" is still there')
+def file_still_there(context, relative):
+    assert _path(context, relative).is_file(), f"{relative} is gone" + _show(_result(context))
+
+
+@then('there is no file "{relative}"')
+def no_file(context, relative):
+    assert not _path(context, relative).exists(), f"{relative} exists" + _show(_result(context))
 
 
 @then('"{relative}" says {key} = "{value}"')
