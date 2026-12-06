@@ -58,6 +58,11 @@ class LockedPackage:
         return f"{self.name} {self.version}"
 
     @property
+    def luau_entries(self) -> list[str]:
+        """The Luau files a module is made of: those listed, or ``init.luau`` when none are."""
+        return self.luau_files or ["init.luau"]
+
+    @property
     def is_local(self) -> bool:
         return self.source.startswith("file://")
 

@@ -83,7 +83,7 @@ class Store:
             if package.kind == "native":
                 (temp / f"neoc-{package.name}.{library_ext(target)}").write_bytes(data)
             else:
-                for file in package.luau_files or ["init.luau"]:
+                for file in package.luau_entries:
                     path = safepath.inside(temp, file)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(f"-- {package.name} {package.version}: {file}\n")

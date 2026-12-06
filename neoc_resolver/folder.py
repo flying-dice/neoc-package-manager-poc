@@ -177,7 +177,7 @@ def _intact(folder: Path, p: lockfile.LockedPackage, sha: str, entry: str, store
     if p.kind == "native":
         return _same_file(path) and sha256(path.read_bytes()) == sha
     return path.is_dir() and not path.is_symlink() and all(
-        _plain(path, f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_files
+        _plain(path, f) and (path / f).read_bytes() == (stored / f).read_bytes() for f in p.luau_entries
     )
 
 

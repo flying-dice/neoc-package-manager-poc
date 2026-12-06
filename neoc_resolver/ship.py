@@ -50,7 +50,7 @@ def _copy_build(ctx: Context, manifest, package: lockfile.LockedPackage, build: 
         assert installed.library is not None
         shutil.copyfile(installed.library, folder / f"neoc-{package.name}.{library_ext(target)}")
     else:
-        for file in package.luau_files or ["init.luau"]:
+        for file in package.luau_entries:
             destination = safepath.inside(folder, file)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(installed.root / file, destination)
