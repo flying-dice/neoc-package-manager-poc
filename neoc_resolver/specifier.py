@@ -165,12 +165,12 @@ def mask(text: str) -> str:
     known = _KNOWN_PREFIX.match(text)
     start = known.end() if known else 0  # an unknown "scheme" may itself be a token: hide it with the rest
     at = text.rfind("@", start)  # a version range never holds "@", so one after a "#" is still in a password
-    fragment = text.find("#", max(at, start))
     for i in range(start, max(at, start)):
         hidden[i] = True
-    query = text.find("?", start, fragment if fragment >= 0 else len(text))
+    query = text.find("?", start)  # in a range too: a source carries no "?" anywhere
     if query >= 0:
-        for i in range(query + 1, fragment if fragment >= 0 else len(text)):
+        end = text.find("#", query)
+        for i in range(query + 1, end if end >= 0 else len(text)):
             hidden[i] = True
     out: list[str] = []
     for i, char in enumerate(text):

@@ -219,6 +219,14 @@ Feature: Work on a module locally and use it live
     When I run "neoc add file:../nowhere"
     Then it fails saying "does not exist or is not a folder"
 
+  Scenario: A project in a folder whose name holds "#" keeps working
+    Given a Luau module tools with the files init.luau is in "mods/tools"
+    And I ran "neoc add file:mods/tools"
+    And the folder "." was moved to "../C#/project"
+    When I run "neoc list"
+    Then it succeeds
+    And the output mentions "tools"
+
   Scenario Outline: A path with an "@" in it is shown as it is
     When I run "neoc add file:../<path>"
     Then it fails saying "<path> does not exist or is not a folder"

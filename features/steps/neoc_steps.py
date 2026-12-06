@@ -352,7 +352,8 @@ def in_folder(context, relative):
 
 @given('the folder "{relative}" was moved to "{target}"')
 def folder_moved(context, relative, target):
-    source, destination = _path(context, relative), context.project / target
+    source = Path(os.path.normpath(_path(context, relative)))
+    destination = Path(os.path.normpath(context.project / target))  # "..": the project itself may be what moves
     destination.parent.mkdir(parents=True, exist_ok=True)
     source.rename(destination)
     if context.cwd == source or source in context.cwd.parents:
