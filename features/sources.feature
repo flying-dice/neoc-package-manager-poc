@@ -128,6 +128,15 @@ Feature: Say where a module comes from with a full source
     Then it fails saying "neoc.lock is damaged"
     And nothing neoc printed shows "Secret-Marker-7"
 
+  Scenario: An https folder with an "@" in its path is a source like any other
+    Given the https folder https://cdn.example.com/@neoc/tools/ holds
+      | module | kind | version |
+      | tools  | luau | 1.0.0   |
+    And I ran "neoc add https://cdn.example.com/@neoc/tools/"
+    When I run "neoc list"
+    Then it succeeds
+    And the output mentions "https://cdn.example.com/@neoc/tools/"
+
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
     Then it fails saying "unrecognized arguments: https://***@cdn.example.com/neoc/x/"

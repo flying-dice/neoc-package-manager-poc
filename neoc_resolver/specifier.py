@@ -181,6 +181,15 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
+def is_valid(text: str) -> bool:
+    """Whether ``text`` is a source neoc accepts; one that is never carries credentials or a query string."""
+    try:
+        _parse(text)
+    except (SpecifierError, RequirementError):
+        return False
+    return True
+
+
 def looks_like_source(word: str) -> bool:
     """Whether a word may be a source carrying a secret: it starts like a remote source, has a ":" before an "@",
     or has a query string ("?" then "="). A module name such as simd_json@0.1.5 does not."""
@@ -200,8 +209,8 @@ def scrub(line: str) -> str:
     def masked(found: re.Match) -> str:
         word = found.group(0)
         core = word.strip(_EDGES)
-        if not core or not looks_like_source(core):
-            return word
+        if not core or not looks_like_source(core) or is_valid(core):
+            return word  # a source neoc accepts carries no secret, and prints as it is
         at = word.index(core)
         return word[:at] + mask(core) + word[at + len(core):]
 

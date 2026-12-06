@@ -360,7 +360,7 @@ def _unsafe(p: LockedPackage) -> str | None:
     outside = next((f for f in p.luau_files if not safepath.is_relative_file(f)), None)
     checks = [
         (not safepath.is_module_name(p.name), f"is named {p.name!r}, which is not a module name"),
-        (specs.mask(p.source) != p.source, "comes from a source carrying credentials or a query string"),
+        (not specs.is_valid(p.source), "comes from a source neoc does not accept"),
         (outside is not None, f"lists the file {outside!r}, which is not a path inside the module"),
         (any(not safepath.is_sha256(b.sha256) for b in p.builds), "has a build whose sha256 is not a sha256 checksum"),
     ]
