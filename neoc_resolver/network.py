@@ -248,8 +248,13 @@ class Network:
 def _read_toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text())
-    except tomllib.TOMLDecodeError as error:
-        raise SourceError(f"{path} is not valid TOML: {error}") from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise SourceError(f"{path} is not valid TOML: {_why(error)}") from None
+
+
+def _why(error: Exception) -> str:
+    """What is wrong with a file neoc cannot read as text."""
+    return "it is not UTF-8 text" if isinstance(error, UnicodeDecodeError) else str(error)
 
 
 def _sources(value: object) -> bool:

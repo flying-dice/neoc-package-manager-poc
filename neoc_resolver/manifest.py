@@ -58,9 +58,11 @@ def find(start: Path) -> Path | None:
 
 
 def load(path: Path) -> Manifest:
-    text = path.read_text()
     try:
+        text = path.read_text()
         data = tomllib.loads(text)
+    except UnicodeDecodeError:
+        raise SpecifierError(f"{path} is not valid TOML: it is not UTF-8 text") from None
     except tomllib.TOMLDecodeError as error:
         raise SpecifierError(f"{path} is not valid TOML: {error}") from None
     deps = data.get("dependencies", {})

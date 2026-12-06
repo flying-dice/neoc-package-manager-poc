@@ -177,3 +177,62 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
     When I run "neoc add file:../tools"
     Then it fails saying "a:b.luau has a name neoc cannot store on every system"
     And the fix is "rename it without ':' or '\'"
+
+  Scenario Outline: A file neoc reads that is not UTF-8 text is refused, not crashed on
+    Given github:acme/tools publishes
+      | tag    | module | kind |
+      | v1.0.0 | tools  | luau |
+    And the file "../tools/init.luau" exists
+    And the file "<file>" holds bytes that are not UTF-8 text
+    When I run "<command>"
+    Then it fails saying "<error>"
+
+    Examples:
+      | file                | command                     | error                                         |
+      | neoc.toml           | neoc install                | neoc.toml is not valid TOML: it is not UTF-8 text |
+      | ../tools/neoc.toml  | neoc add file:../tools      | neoc.toml is not valid TOML: it is not UTF-8 text |
+      | ../home/config.toml | neoc add github:acme/tools  | config.toml is not valid TOML: it is not UTF-8 text |
+      | mods/neoc-tools.toml | neoc module list mods      | mods/neoc-tools.toml is damaged: it is not UTF-8 text |
+
+  Scenario: A neoc.lock that is not UTF-8 text is damaged
+    Given github:acme/tools publishes
+      | tag    | module | kind |
+      | v1.0.0 | tools  | luau |
+    And I ran "neoc add github:acme/tools"
+    And the file "neoc.lock" holds bytes that are not UTF-8 text
+    When I run "neoc install"
+    Then it fails saying "neoc.lock is damaged: it is not UTF-8 text"
+
+  Scenario: A folder named like a folder note is refused, not crashed on
+    Given the file "mods/neoc-tools.toml/inside" exists
+    When I run "neoc module list mods"
+    Then it fails saying "mods/neoc-tools.toml is damaged: it is not a file neoc can read"
+
+  Scenario Outline: A local Luau module that no longer loads is named, not crashed on
+    Given a Luau module tools with the files init.luau is in "../tools"
+    And I ran "neoc add file:../tools"
+    And <change>
+    When I run "<command>"
+    Then it fails saying "no longer holds the Luau module tools"
+
+    Examples:
+      | change                                                   | command                                            |
+      | the file "../tools/init.luau" was deleted                | neoc install --locked                              |
+      | the file "../tools/init.luau" was deleted                | neoc compile --target aarch64-apple-darwin --out dist/app |
+      | someone edited "../tools/neoc.toml", replacing "tools" with "other" | neoc bundle --out dist/app             |
+
+  Scenario Outline: A shipped app whose own files are damaged is refused, not crashed on
+    Given the file "app/neoc-app.toml" contains
+      """
+      <info>
+      """
+    When the app in "app" requires "tools"
+    Then it fails saying "<error>"
+
+    Examples:
+      | info                         | error                                                                  |
+      | kind = "other"               | app/neoc-app.toml is damaged: it does not say whether the app is compiled or a bundle |
+      | kind = "compiled"            | app/neoc-app.toml is damaged: it does not say which platform it was compiled for |
+      | allow = 3                    | app/neoc-app.toml is damaged: its allow is not a list of module names  |
+      | kind = [                     | app/neoc-app.toml is damaged: it does not say whether the app is compiled or a bundle |
+      | kind = "bundle"              | app has no neoc.lock, so it is not a whole neoc app                    |

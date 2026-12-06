@@ -119,10 +119,12 @@ class Lock:
     def _local_change(self, p: LockedPackage, host: Host) -> str | None:
         """How a local module's own dependencies no longer match what neoc.lock resolved for it, if they do not."""
         from . import specifier as specs
-        from .network import local_dependencies, local_library
+        from .network import local_dependencies, local_library, local_module_names
 
         if not Path(p.path).is_dir():
             return f"{p.name}'s folder {p.path} has gone"
+        if p.kind == "luau" and p.name not in local_module_names(p.path, host):
+            raise SourceError(f"{p.path} no longer holds the Luau module {p.name}", fix=f"put its init.luau and its neoc.toml's [module] name = \"{p.name}\" back")
         gone = next((b.file for b in p.builds if p.kind == "native" and not Path(b.file).is_file()), None)
         if gone is not None:
             if local_library(p.path, p.name, host) is None:
@@ -380,7 +382,13 @@ class _Absolute(_Portable):
 
 def read(directory: Path) -> Lock | None:
     path = directory / FILE
-    return loads(path.read_text(), str(path), str(directory)) if path.is_file() else None
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text()
+    except UnicodeDecodeError:
+        raise LockError(f"{path} is damaged: it is not UTF-8 text", fix="delete it and run neoc install") from None
+    return loads(text, str(path), str(directory))
 
 
 def write(directory: Path, lock: Lock) -> None:
