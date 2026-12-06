@@ -190,3 +190,22 @@ Feature: Ship an app that carries its modules, so it runs without neoc.toml
     Then it loads the Luau file init.luau of beta dev
     And the file it loads says "b"
 
+  Scenario Outline: A shipped app refuses a native build made for another neoc
+    Given I ran "<ship>"
+    And this machine is aarch64-apple-darwin running neoc 0.3.0
+    When the app in "dist/app" requires "simd_json"
+    Then it fails saying "dist/app's simd_json 0.1.5 was built for another neoc (its module ABI differs from this neoc's)"
+    And the fix is "compile or bundle it again with neoc 0.3.0"
+
+    Examples:
+      | ship                                                       |
+      | neoc compile --target aarch64-apple-darwin --out dist/app  |
+      | neoc bundle --out dist/app --vendor                        |
+
+  Scenario: A shipped app runs on a newer neoc whose native modules are unchanged
+    Given I ran "neoc compile --target aarch64-apple-darwin --out dist/app"
+    And neoc 0.2.1 builds native modules the same way as neoc 0.2.0
+    And this machine is aarch64-apple-darwin running neoc 0.2.1
+    When the app in "dist/app" requires "simd_json"
+    Then it loads simd_json 0.1.5 from github:flying-dice/neoc-vnd-simd-json
+

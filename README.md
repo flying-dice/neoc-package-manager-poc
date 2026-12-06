@@ -3,7 +3,7 @@
 How neoc finds, installs and loads modules: full-URI sources, a lockfile, a shared store, and `require` that works
 exactly like Lua's `package.path` / `package.cpath`, with the project's dependency tree searched first.
 
-- **[`features/`](features) is the specification.** 332 scenarios in 15 files, one per need. Where this README and a
+- **[`features/`](features) is the specification.** 335 scenarios in 15 files, one per need. Where this README and a
   feature disagree, the feature is right, because it runs.
 - [`neoc_resolver/`](neoc_resolver) is a Python reference implementation. It exists to make the spec executable
   and to find the edge cases. It is not meant to ship.

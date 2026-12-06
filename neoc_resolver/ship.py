@@ -151,7 +151,12 @@ def app_tree(ctx: Context, app_arg: str) -> Tree:
     network = ctx.network(None)
     store = Store(ctx.home)
     for key, p in lock.packages.items():
-        build = p.build_for_target(host.target)
+        build = p.build_for(host)
+        if build is None and p.build_for_target(host.target) is not None:
+            raise ShipError(
+                f"{app_arg}'s {p.label} was built for another neoc (its module ABI differs from this neoc's)",
+                fix=f"compile or bundle it again with neoc {host.neoc}",
+            )
         if build is None:
             raise ShipError(f"{app_arg} has no {host.target} build of {p.label}", fix="bundle it on a machine where every module has a build for this platform")
         vendored = app / "lib" / build.sha256
