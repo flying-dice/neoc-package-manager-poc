@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
-from .errors import SpecifierError
+from .errors import RequirementError, SpecifierError
 from .semver import Requirement
 
 FORGE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
@@ -181,20 +181,26 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
+def looks_like_source(word: str) -> bool:
+    """Whether a command-line word may be a source carrying a secret, typed where a module name belongs: it starts
+    like a remote source, or has a ":" before an "@". A module name such as simd_json@0.1.5 does not."""
+    return bool(_KNOWN_PREFIX.match(word)) or ":" in word.partition("@")[0] and "@" in word
+
+
 def parse(text: str) -> Specifier:
     """Parse one specifier. Raises ``SpecifierError`` with a fix for every malformed or unsupported input; its
     message never carries a token, password or query string from ``text``: a refused source that may carry one is
     explained from its masked form, so no message can quote what was hidden."""
     try:
         return _parse(text)
-    except SpecifierError:
+    except (SpecifierError, RequirementError):  # a range after "#" is refused as a RequirementError
         safe = mask(text)
         if safe == text:
             raise
-    refusal = SpecifierError(f"{safe!r} carries credentials or a query string", fix="remove them; neoc never stores or sends a secret in a source")
+    refusal: SpecifierError | RequirementError = SpecifierError(f"{safe!r} carries credentials or a query string", fix="remove them; neoc never stores or sends a secret in a source")
     try:
         _parse(safe)  # refuses it too: the mask keeps the "@" or "?" before what it hid
-    except SpecifierError as error:
+    except (SpecifierError, RequirementError) as error:
         refusal = error
     raise refusal from None
 

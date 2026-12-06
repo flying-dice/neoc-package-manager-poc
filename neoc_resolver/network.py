@@ -372,6 +372,8 @@ def local_module(directory: str, name: str, host: Host) -> ModuleRelease:
         listed = ", ".join(sorted(p.name for p in matches))
         raise SourceError(f"{directory} has more than one library for {name} ({listed})", fix=f"keep one of them, such as neoc-{name}.{ext}")
     library = matches[0]
+    if not library.is_file():  # a folder, or a link to a device that would be read without end
+        raise SourceError(f"{library} is not a file neoc can read", fix="put the built library itself there")
     content = library.read_bytes()
     return ModuleRelease(name, "native", None, deps, (Build(host.target, _abi_in(content), str(library), sha256(content)),), local_dir=str(root))
 

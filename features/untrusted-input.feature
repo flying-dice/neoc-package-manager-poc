@@ -267,6 +267,12 @@ Feature: Files a source or a hand-edited file names never reach outside where ne
       | neoc.lock            | neoc install          |
       | mods/neoc-tools.toml | neoc module list mods |
 
+  Scenario: A local native library that links to a device is refused, not read without end
+    Given the file "../tools/README" exists
+    And "../tools/neoc-tools.dylib" was replaced by a link to "/dev/zero"
+    When I run "neoc add file:../tools"
+    Then it fails saying "neoc-tools.dylib is not a file neoc can read"
+
   Scenario: A local path too long for the system is refused, not crashed on
     When I run "neoc add file:../aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     Then it fails saying "File name too long"

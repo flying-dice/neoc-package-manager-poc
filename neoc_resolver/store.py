@@ -25,6 +25,7 @@ from .errors import IntegrityError
 from .index import Host, library_ext
 from .lock import Lock, LockedBuild, LockedPackage, moved_message
 from .network import Network, sha256
+from .specifier import mask
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ class Store:
                         fix=f"if the new files are expected, run `neoc update {package.name}`; otherwise ask the publisher why the release changed",
                     )
                 raise IntegrityError(
-                    f"the {build.target} build of {package.label} from {place} does not match neoc.lock (sha256 {got[:12]}…, expected {build.sha256[:12]}…)",
+                    f"the {build.target} build of {package.label} from {mask(place)} does not match neoc.lock (sha256 {got[:12]}…, expected {build.sha256[:12]}…)",
                     fix="nothing was installed; check the mirror or the network, then try again",
                 )
             self._write(folder, package, data, target)

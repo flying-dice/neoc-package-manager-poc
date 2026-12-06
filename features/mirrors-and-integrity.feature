@@ -89,13 +89,19 @@ Feature: Fetch from a mirror and never run files that differ from what was locke
       | file:../vendor     | https://mirror.example.com/  | file: sources are local and cannot be mirrored          |
       | flying-dice        | https://mirror.example.com/  | mirror prefix 'flying-dice' is a bare name |
 
-  Scenario: Files altered by a mirror are caught before anything is installed
+  Scenario Outline: Files altered by a mirror are caught before anything is installed
     Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"
-    And the mirror https://mirror.example.com/neoc/ has a copy of github:flying-dice/neoc-vnd-simd-json with altered files
-    And my user config has the mirror "github:flying-dice" = "https://mirror.example.com/neoc/"
+    And the mirror <mirror> has a copy of github:flying-dice/neoc-vnd-simd-json with altered files
+    And my user config has the mirror "github:flying-dice" = "<mirror>"
     When the project's code requires "simd_json"
-    Then it fails saying "the aarch64-apple-darwin build of simd_json 0.1.3 from https://mirror.example.com/neoc/ does not match neoc.lock"
+    Then it fails saying "the aarch64-apple-darwin build of simd_json 0.1.3 from <shown> does not match neoc.lock"
     And the fix is "nothing was installed; check the mirror or the network, then try again"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | mirror                                              | shown                                    |
+      | https://mirror.example.com/neoc/                    | https://mirror.example.com/neoc/         |
+      | https://me:Secret-Marker-7@mirror.example.com/neoc/ | https://***@mirror.example.com/neoc/     |
 
   Scenario: A release whose files were replaced after locking is refused
     Given I ran "neoc add github:flying-dice/neoc-vnd-simd-json --yes"

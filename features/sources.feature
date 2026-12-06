@@ -67,6 +67,7 @@ Feature: Say where a module comes from with a full source
       | Secret-Marker-7@cdn.example.com                            | has no source type                     |
       | me:Secret-Marker-7@cdn.example.com:8080                    | unknown source type                    |
       | https://cdn.example.com/neoc/x-?token=Secret-Marker-7      | has a query string                     |
+      | github:acme/x#Secret-Marker-7@y                            | 'github:***@y'                         |
       | Secret-Marker-7:x@github.com/acme/x                        | '***@github.com/acme/x' has no source type |
       | github:Secret-Marker-7:x@acme/x                            | 'github:***@acme/x'                    |
       | Secret-Marker-7://x@cdn.example.com/neoc/x/                | '***@cdn.example.com/neoc/x/' has no source type |
@@ -79,6 +80,18 @@ Feature: Say where a module comes from with a full source
     When I run "neoc add https://me:Secret-Marker-7\'x@cdn.example.com/neoc/x\"y/"
     Then it fails saying "contains credentials"
     And nothing neoc printed shows "Secret-Marker-7"
+
+  Scenario Outline: A source typed where a module name belongs is never printed with its credentials
+    Given neoc.toml holds main = "x.luau"
+    When I run "<command> https://me:Secret-Marker-7@cdn.example.com/neoc/x/"
+    Then it fails saying "https://***@cdn.example.com/neoc/x/"
+    And nothing neoc printed shows "Secret-Marker-7"
+
+    Examples:
+      | command      |
+      | neoc remove  |
+      | neoc why     |
+      | neoc require |
 
   Scenario: A mistyped command line never prints the credentials in it
     When I run "neoc add github:acme/x https://me:Secret-Marker-7@cdn.example.com/neoc/x/"

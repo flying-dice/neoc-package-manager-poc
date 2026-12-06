@@ -113,6 +113,7 @@ def run(argv: list[str], cwd: Path, env: dict[str, str], ask=_ask_stdin, echo: b
     except _UsageError as error:
         return 2, [], _redact(str(error), argv)  # which word was a source is unknown here: mask every one
     sources = [args.source] if hasattr(args, "source") else []
+    sources += [word for word in argv if specs.looks_like_source(word)]  # one pasted where a name belongs
     ctx = project.make_context(cwd, env, ask)
     ctx.echo = echo
     try:
